@@ -75,3 +75,12 @@ soporta, esta version web por ahora solo el modo de tiempo abierto
 iniciar/pausar/cobrar (por ahora son solo los endpoints; agregar
 precios de venta reales, servicio 10% y pantalla de cobro completa
 sigue en la Fase 2).
+
+## Fase 2 (continuacion): pantalla del billar
+
+`web/index.html` ya trae la seccion "Billar con cronometro": tarjetas
+para BILLAR 1-4 con el tiempo corriendo en vivo (se actualiza cada
+segundo en el navegador, sin golpear el servidor), el monto que llevan
+acumulado, y botones Iniciar / Pausar / Reanudar / Cobrar. Cuando
+cualquier dispositivo hace una accion, los demas lo ven reflejado al
+instante por WebSocket.

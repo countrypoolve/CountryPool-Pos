@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CountryPoolPOS Web (Fase 1 - prueba de sincronizacion)</title>
+<style>
+  body { font-family: system-ui, sans-serif; background:#111; color:#eee; margin:0; padding:20px; }
+  h1 { font-size: 18px; color:#9fd; }
+  #login { max-width:300px; }
+  input { padding:8px; font-size:16px; width:100%; margin-bottom:8px; box-sizing:border-box; }
+  button { padding:8px 16px; font-size:16px; cursor:pointer; }
+  .mesa { background:#1c1c1c; border:1px solid #333; border-radius:8px; padding:12px; margin:8px 0; }
+  .mesa h3 { margin:0 0 6px 0; color:#9fd; }
+  .total { font-weight:bold; color:#fc6; }
+  #estado { font-size:12px; color:#888; }
+  .ok { color:#6f6; }
+  .mal { color:#f66; }
+  h2 { font-size:15px; color:#9fd; border-top:1px solid #333; padding-top:16px; margin-top:20px; }
+  .billar-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:10px; }
+  .billar-card { background:#1c1c1c; border:1px solid #333; border-radius:8px; padding:12px; }
+  .billar-card.en-juego { border-color:#2a6; }
+  .billar-card.pausado { border-color:#c93; }
+  .billar-card h4 { margin:0 0 4px 0; }
+  .badge { font-size:11px; padding:2px 6px; border-radius:4px; background:#333; }
+  .badge.en-juego { background:#164; }
+  .badge.pausado { background:#740; }
+  .cronometro { font-size:22px; font-weight:bold; margin:6px 0; }
+  .billar-card button { font-size:13px; padding:6px 10px; margin-right:4px; margin-top:6px; }
+  .billar-card input { margin-top:6px; font-size:13px; padding:5px; }
+</style>
+</head>
+<body>
+<h1>CountryPoolPOS - Web (prueba de sincronizacion en vivo)</h1>
+<div id="estado">conectando...</div>
+
+<div id="login">
+  <input id="pin" placeholder="PIN" type="password">
+  <button onclick="login()">Entrar</button>
+  <div id="login-error" style="color:#f66"></div>
+</div>
+
+<div id="app" style="display:none">
+  <p>Sesion: <b id="usuario-nombre"></b></p>
+  <div id="mesas"></div>
+
+  <h2>Billar con cronometro</h2>
+  <div id="billar" class="billar-grid"></div>
+</div>
+
+<script>
+const API = location.origin;
+let usuario = null;
+
+async function login() {
+  const pin = document.getElementById('pin').value;
+  const res = await fetch(API + '/api/login', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({pin})
+  });
+  if (!res.ok) {
+    document.getElementById('login-error').textContent = 'PIN invalido';
+    return;
+  }
+  usuario = await res.json();
+  document.getElementById('login').style.display = 'none';
+  document.getElementById('app').style.display = 'block';
+  document.getElementById('usuario-nombre').textContent = usuario.nombre + ' (' + usuario.role + ')';
+  cargarMesas();
+  cargarBillar();
+  conectarWebSocket();
+}
+
+async function cargarMesas() {
+  const res = await fetch(API + '/api/mesas');
+  const data = await res.json();
+  renderMesas(data);
+}
+
+function renderMesas(data) {
+  const cont = document.getElementById('mesas');
+  if (!data.dia_abierto) {
+    cont.innerHTML = '<p>No hay un dia de negocio abierto.</p>';
+    return;
+  }
+  if (data.mesas.length === 0) {
+    cont.innerHTML = '<p>No hay cuentas abiertas en este momento.</p>';
+    return;
+  }
+  cont.innerHTML = data.mesas.map(m => `
+    <div class="mesa">
+      <h3>${m.mesa} ${m.cliente ? '- ' + m.cliente : ''}</h3>
+      <div>${m.items.length} item(s)</div>
+      <div class="total">Total: $${m.total.toFixed(2)}</div>
+    </div>
+  `).join('');
+}
+
+// ---------------------------------------------------------------------------
+// Billar con cronometro
+// ---------------------------------------------------------------------------
+let billarMesas = [];       // ultimo estado recibido del servidor, por mesa
+let relojOffsetMs = 0;      // diferencia entre el reloj del servidor y el de este dispositivo
+
+async function cargarBillar() {
+  const res = await fetch(API + '/api/billar');
+  const data = await res.json();
+  relojOffsetMs = new Date(data.servidor_ahora).getTime() - Date.now();
+  billarMesas = data.mesas;
+  renderBillar();
+}
+
+function ahoraServidor() {
+  return new Date(Date.now() + relojOffsetMs);
+}
+
+function calcularEnVivo(m) {
+  // misma formula que el servidor (bloques de 30 min, redondeo hacia arriba, minimo 1 bloque)
+  if (m.estado !== 'En Juego' && m.estado !== 'PAUSADO') return { horas: 0, monto: 0 };
+  let acumulado = m.acumulado_seg || 0;
+  if (m.estado === 'En Juego' && m.inicio) {
+    acumulado += (ahoraServidor() - new Date(m.inicio)) / 1000;
+  }
+  const minutosEnteros = Math.floor(acumulado / 60);
+  const bloques = minutosEnteros <= 0 ? 1 : Math.floor((minutosEnteros - 1) / 30) + 1;
+  const monto = m.estado === 'En Juego' || m.estado === 'PAUSADO' ? Math.round(bloques * (m.tarifa_hora / 2) * 100) / 100 : 0;
+  return { horas: acumulado / 3600, monto };
+}
+
+function fmtTiempo(horas) {
+  const totalSeg = Math.max(0, Math.round(horas * 3600));
+  const h = Math.floor(totalSeg / 3600);
+  const m = Math.floor((totalSeg % 3600) / 60);
+  const s = totalSeg % 60;
+  return [h, m, s].map(n => String(n).padStart(2, '0')).join(':');
+}
+
+async function accionBillar(mesa, accion, body) {
+  const res = await fetch(`${API}/api/billar/${encodeURIComponent(mesa)}/${accion}`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(body || {})
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.detail || 'No se pudo completar la accion');
+    return;
+  }
+  cargarBillar();
+}
+
+function iniciarMesa(mesa) {
+  const input = document.getElementById('cliente-' + mesa.replace(/\s+/g,'-'));
+  const cliente = input ? input.value.trim() : '';
+  accionBillar(mesa, 'iniciar', { cliente, user_id: usuario.id });
+}
+
+function cobrarMesa(mesa) {
+  if (!confirm(`¿Cobrar el tiempo jugado en ${mesa} y dejarlo cargado en la cuenta?`)) return;
+  accionBillar(mesa, 'cobrar');
+}
+
+function renderBillar() {
+  const cont = document.getElementById('billar');
+  cont.innerHTML = billarMesas.map(m => {
+    const id = m.mesa.replace(/\s+/g, '-');
+    const en = calcularEnVivo(m);
+    const claseEstado = m.estado === 'En Juego' ? 'en-juego' : (m.estado === 'PAUSADO' ? 'pausado' : '');
+    let acciones = '';
+    if (m.estado === 'En Juego' || m.estado === 'PAUSADO') {
+      acciones = `
+        ${m.estado === 'En Juego'
+          ? `<button onclick="accionBillar('${m.mesa}','pausar')">⏸ Pausar</button>`
+          : `<button onclick="accionBillar('${m.mesa}','reanudar')">▶ Reanudar</button>`}
+        <button onclick="cobrarMesa('${m.mesa}')">💲 Cobrar</button>`;
+    } else {
+      acciones = `
+        <input id="cliente-${id}" placeholder="Cliente (opcional)">
+        <button onclick="iniciarMesa('${m.mesa}')">▶ Iniciar</button>`;
+    }
+    return `
+      <div class="billar-card ${claseEstado}">
+        <h4>${m.mesa} <span class="badge ${claseEstado}">${m.estado}</span></h4>
+        <div>${m.cliente || ''}</div>
+        <div class="cronometro">${fmtTiempo(en.horas)}</div>
+        <div class="total">$${en.monto.toFixed(2)}</div>
+        ${acciones}
+      </div>`;
+  }).join('');
+}
+
+setInterval(() => { if (billarMesas.length) renderBillar(); }, 1000);
+
+function conectarWebSocket() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+  const estado = document.getElementById('estado');
+  ws.onopen = () => { estado.textContent = 'conectado en tiempo real'; estado.className='ok'; };
+  ws.onclose = () => { estado.textContent = 'desconectado - reintentando...'; estado.className='mal'; setTimeout(conectarWebSocket, 2000); };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    // cualquier evento de mesa -> recargamos la lista (en fases siguientes: actualizar solo lo que cambio)
+    if (msg.event === 'mesa_abierta' || msg.event === 'mesa_actualizada') {
+      cargarMesas();
+    }
+    if (msg.event === 'billar_actualizado') {
+      cargarBillar();
+    }
+  };
+}
+</script>
+</body>
+</html>

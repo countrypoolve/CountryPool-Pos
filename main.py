@@ -325,10 +325,14 @@ def _calcular_monto_actual(conn, estado: dict) -> tuple[float, float]:
 def _serializar_billar(conn, mesa: str) -> dict:
     estado = _cargar_estado_billar(conn, mesa)
     monto, horas = _calcular_monto_actual(conn, estado)
+    tarifa = float(_get_setting(conn, "billar_tarifa_hora", "10.00"))
     return {
         "mesa": mesa, "estado": estado.get("estado", "Disponible"),
         "cliente": estado.get("cliente", ""), "horas": round(horas, 4),
         "monto_actual": monto if estado.get("estado") in _ESTADOS_ACTIVOS else 0.0,
+        # datos crudos para que la pantalla calcule el conteo en vivo sin golpear el servidor cada segundo
+        "inicio": estado.get("inicio"), "acumulado_seg": float(estado.get("acumulado_seg") or 0.0),
+        "tarifa_hora": tarifa,
     }
 
 
@@ -336,7 +340,10 @@ def _serializar_billar(conn, mesa: str) -> dict:
 def listar_billar():
     with get_conn() as conn:
         _ensure_billar_products(conn)
-        return [_serializar_billar(conn, m) for m in models.MESAS_CON_CRONOMETRO]
+        mesas = [_serializar_billar(conn, m) for m in models.MESAS_CON_CRONOMETRO]
+    # servidor_ahora: para que la pantalla sincronice su reloj y el conteo en vivo
+    # no se desfase si el reloj del dispositivo esta mal puesto.
+    return {"servidor_ahora": datetime.now().isoformat(timespec="seconds"), "mesas": mesas}
 
 
 class IniciarBillarRequest(BaseModel):
