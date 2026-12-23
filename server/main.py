@@ -32,6 +32,7 @@ import secrets
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.requests import HTTPConnection
 from pydantic import BaseModel
 
@@ -142,6 +143,11 @@ app.add_middleware(
 # levantar un segundo servidor aparte: http://<ip-del-servidor>:8000/ ya abre
 # la app directamente.
 _WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+
+
+# estilos y scripts de la pantalla (web/*.css, web/*.js)
+if _WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(_WEB_DIR)), name="static")
 
 
 @app.get("/")
@@ -566,6 +572,33 @@ def _verificar_cupo(conn, order_id: Optional[int], responsable: str, total: floa
             "nombre": ev["nombre"], "cupo": ev["cupo"], "consumido": round(ev["consumido"], 2),
             "disponible": round(max(0.0, ev["disponible"]), 2), "esta_cuenta": round(ev["esta_cuenta"], 2)})
     return ev, admin["nombre"]
+
+
+class EditarMesaRequest(BaseModel):
+    cliente: str = ""
+    mesero: Optional[str] = None   # solo ADMIN/CAJERO pueden cambiarlo
+
+
+@app.put("/api/mesas/{order_id}")
+async def editar_mesa(order_id: int, req: EditarMesaRequest, u: dict = Depends(usuario_de)):
+    """Cambia el cliente (y el mesero, si quien lo pide opera todo) de una cuenta abierta, sin tocar los productos."""
+    with get_conn() as conn:
+        orden = conn.execute("SELECT * FROM orders WHERE id = ? AND status='ABIERTA'", (order_id,)).fetchone()
+        if not orden:
+            raise HTTPException(status_code=404, detail="Cuenta no encontrada o ya cerrada")
+        mesero = orden["mesero"] or ""
+        if req.mesero is not None and opera_todo(u):
+            mesero = req.mesero.strip()
+        items = _items_actuales(conn, order_id)
+        try:
+            models.update_open_order(conn, order_id, req.cliente.strip(), orden["mesa"] or "", mesero,
+                                     [(pid, c, p) for _r, pid, c, p in items], es_credito=bool(orden["es_credito"]),
+                                     responsable_credito=orden["responsable_credito"] or "")
+        except (models.EstadoInvalidoError, models.DiaCerradoError) as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        resultado = _serializar_orden(conn, conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone())
+    await manager.broadcast("mesa_actualizada", resultado)
+    return resultado
 
 
 @app.post("/api/mesas/{order_id}/items")
@@ -2254,6 +2287,16 @@ async def conteo_desde_plantilla(archivo: UploadFile = File(...), aplicar: bool 
             raise HTTPException(status_code=409, detail=str(e))
     await manager.broadcast("inventario_cambio", {})
     return _json(r)
+
+
+@app.get("/api/catalogo-mesas")
+def catalogo_mesas(u: dict = Depends(usuario_de)):
+    """Las mesas del local (models.MESAS, las mismas del escritorio), cuales son billar y cuales estan ocupadas hoy."""
+    with get_conn() as conn:
+        dia = _dia_abierto(conn)
+        ocupadas = [r[0] for r in conn.execute(
+            "SELECT TRIM(mesa) FROM orders WHERE day_id = ? AND status = 'ABIERTA'", (dia["id"],))] if dia else []
+    return {"mesas": list(models.MESAS), "billares": list(models.MESAS_CON_CRONOMETRO), "ocupadas": ocupadas}
 
 
 @app.get("/api/salud")
