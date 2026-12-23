@@ -119,7 +119,7 @@ function pintarPanel(o, cobro) {
       <div class="chips"><button class="chip ${panelEstado.tab === 'pedido' ? 'on' : ''}" data-tab="pedido">🍺 Pedido</button>
         <button class="chip gold ${panelEstado.tab === 'cobro' ? 'on' : ''}" data-tab="cobro">💵 Cobrar</button></div>
       <button class="btn ghost" id="d-x">✕</button></div>
-    <div class="drawer-body"><div class="drawer-col" id="d-left"></div><div class="drawer-col" id="d-right"></div></div>`;
+    <div class="drawer-body"><div class="drawer-col left" id="d-left"></div><div class="drawer-col" id="d-right"></div></div>`;
   $('#d-x').onclick = cerrarPanel;
   $$('[data-tab]', d).forEach(b => b.onclick = () => { panelEstado.tab = b.dataset.tab; pintarPanel(o, cobro); });
   pintarOrden($('#d-left'), o, cobro);
@@ -151,7 +151,7 @@ function pintarOrden(box, o, cobro) {
   $$('[data-a]', box).forEach(b => b.onclick = () => accionCuenta(b.dataset.a, o, cobro));
 }
 function pintarCatalogo(box, o) {
-  const cats = ['Todas', ...new Set(S.productos.map(p => p.category))];
+  const cats = ['Todas', ...new Set(S.productos.map(p => p.category).filter(c => !/CRON[OÓ]METRO|PROMOCI|IMPUESTO/i.test(c || '')))];
   box.innerHTML = `<div class="search"><input class="input" id="p-buscar" placeholder="Buscar producto…" value="${esc(panelEstado.buscar)}"></div>
     <div class="qty-bar"><span class="muted" style="font-size:13px">Cantidad</span>${[1, 2, 3, 4, 6].map(n => `<button class="chip ${panelEstado.cant === n ? 'on' : ''}" data-cant="${n}">${n}</button>`).join('')}
       <button class="chip" data-cant="otra">…</button></div>
@@ -161,7 +161,7 @@ function pintarCatalogo(box, o) {
   const pintar = () => {
     const f = panelEstado.buscar.toLowerCase();
     const lista = S.productos.filter(p => (panelEstado.cat === 'Todas' || p.category === panelEstado.cat) && (!f || p.name.toLowerCase().includes(f)))
-      .filter(p => !/^BILLAR \d/.test(p.name) || p.category !== 'BILLAR');
+      .filter(p => !/CRON[OÓ]METRO|PROMOCI|IMPUESTO/i.test(p.category || ''));   // el tiempo de billar y las promos tienen su propio flujo
     grid.innerHTML = lista.slice(0, 300).map(p => `<button class="pbtn ${p.stock != null && p.stock <= 0 ? 'low' : ''}" data-pid="${p.id}">
       <span class="pn">${esc(p.name)}</span><span><div class="pp">${fmt$(p.precio)}</div><div class="ps">stock ${fmtNum(p.stock)}</div></span></button>`).join('')
       || '<div class="muted">Sin resultados</div>';
@@ -205,57 +205,65 @@ async function quitarItem(o, itemId) {
 // ---------------------------------------------------------------- COBRO
 function pintarCobro(box, o, cobro) {
   const metodos = S.metodos;
-  if (!panelEstado.metodo) panelEstado.metodo = metodos[0] && metodos[0].code;
+  if (!panelEstado.metodo || !metodos.some(x => x.code === panelEstado.metodo)) panelEstado.metodo = metodos[0] && metodos[0].code;
   const m = () => metodos.find(x => x.code === panelEstado.metodo) || metodos[0];
-  box.innerHTML = `
-    <div class="pay-total"><div class="lbl">${cobro.falta_usd > 0.004 ? 'Falta por cobrar' : (cobro.sobra_usd > 0.004 ? 'Sobrante' : 'Cuenta saldada')}</div>
-      <div class="big">${fmt$(cobro.falta_usd > 0.004 ? cobro.falta_usd : cobro.sobra_usd)}</div>
-      <div class="bs">${cobro.falta_usd > 0.004 ? fmtBs(cobro.falta_bs) : ''} · tasa ${fmtNum(cobro.tasa_cobro)}</div></div>
-    <div class="pay-break">
-      <span class="muted">Consumo</span><span class="r">${fmt$(cobro.total_usd)}</span>
-      <span class="muted">Servicio <button class="btn ghost sm" id="c-serv" ${cobro.mesero ? '' : 'disabled title="Sin mesero no hay servicio"'}>${cobro.pct_servicio}% ✎</button></span><span class="r">${fmt$(cobro.servicio_usd)}</span>
-      <span><b>Total</b></span><span class="r"><b>${fmt$(cobro.total_con_servicio)}</b></span>
-      <span class="muted">Pagado</span><span class="r">${fmt$(cobro.pagado_usd)}</span></div>
+  const falta = cobro.falta_usd > 0.004, sobra = cobro.sobra_usd > 0.004;
+  box.innerHTML = `<div class="pay">
+    <div class="pay-top">
+      <div class="pay-due ${falta ? '' : 'ok'}"><div class="lbl">${falta ? 'Falta por cobrar' : (sobra ? 'Pagó de más' : 'Cuenta saldada')}</div>
+        <div class="big">${fmt$(falta ? cobro.falta_usd : cobro.sobra_usd)}</div>
+        <div class="bs">${falta ? fmtBs(cobro.falta_bs) + ' · ' : ''}tasa ${fmtNum(cobro.tasa_cobro)}</div></div>
+      <div class="pay-break">
+        <span class="muted">Consumo</span><span class="r">${fmt$(cobro.total_usd)}</span>
+        <span class="muted">Servicio<button class="link" id="c-serv" ${cobro.mesero ? '' : 'disabled title="Sin mesero no hay servicio"'}>${cobro.pct_servicio}% ✎</button></span><span class="r">${fmt$(cobro.servicio_usd)}</span>
+        <span class="tot">Total</span><span class="r tot">${fmt$(cobro.total_con_servicio)}</span>
+        <span class="muted">Pagado</span><span class="r">${fmt$(cobro.pagado_usd)}</span></div>
+    </div>
     ${cobro.pagos.length ? `<div class="paylist">${cobro.pagos.map(p => `<div class="payline"><span>${ICONO_METODO[p.method] || '•'}</span>
-      <span class="grow">${esc(p.etiqueta)}<div class="faint" style="font-size:11.5px">${hora(p.created_at)}</div></span>
+      <span class="grow">${esc(p.etiqueta)} <span class="faint" style="font-size:11.5px">${hora(p.created_at)}</span></span>
       <b class="num">${p.moneda === 'USD' ? fmt$(p.amount) : fmtBs(p.amount)}</b><button class="btn ghost sm" data-anular="${p.id}" title="Anular pago">✕</button></div>`).join('')}</div>` : ''}
-    ${cobro.falta_usd > 0.004 ? `
-      <div class="methods">${metodos.map(x => `<button class="method ${x.code === panelEstado.metodo ? 'on' : ''}" data-m="${x.code}"><span class="mi">${ICONO_METODO[x.code] || '•'}</span>${esc(x.etiqueta)}</button>`).join('')}</div>
-      <div class="amount"><span class="cur" id="c-cur"></span><input id="c-monto" inputmode="decimal"></div>
-      <input class="input hidden" id="c-ref" placeholder="Referencia (últimos dígitos)" style="margin-bottom:8px">
-      <div class="numpad">${['7', '8', '9', '4', '5', '6', '1', '2', '3', '.', '0', '⌫'].map(k => `<button class="key" data-k="${k}">${k}</button>`).join('')}</div>
-      <div class="row"><button class="btn" id="c-exacto">Exacto</button><button class="btn gold lg grow" id="c-pagar">Registrar pago</button></div>` : ''}
-    <div class="row" style="margin-top:12px">
-      ${cobro.falta_usd <= 0.004 && o.items.length ? '<button class="btn primary lg grow" id="c-cerrar">✓ Cerrar cuenta</button>' : ''}
-    </div>`;
+    ${falta ? `
+      <div class="methods">${metodos.map(x => `<button class="method ${x.code === panelEstado.metodo ? 'on' : ''}" data-m="${x.code}"><span class="mi">${ICONO_METODO[x.code] || '•'}</span><span>${esc(x.etiqueta)}</span></button>`).join('')}</div>
+      <div class="pay-entry" id="c-entry"><div class="amount"><span class="cur" id="c-cur"></span><input id="c-monto" inputmode="decimal" autocomplete="off"></div>
+        <input class="input ref hidden" id="c-ref" placeholder="Referencia" autocomplete="off"></div>
+      <div class="numpad">${['7', '8', '9', '⌫', '4', '5', '6', 'C', '1', '2', '3', '.'].map(k => `<button class="key ${/[⌫C]/.test(k) ? 'fn' : ''}" data-k="${k}">${k === 'C' ? 'Borrar' : k}</button>`).join('')}
+        <button class="key" data-k="0">0</button><button class="key" data-k="00">00</button><button class="key fn wide" data-k="exacto">Monto exacto</button></div>
+      <div class="pay-go"><button class="btn gold" id="c-pagar">Registrar pago</button></div>`
+    : `<div class="pay-go">${o.items.length ? '<button class="btn primary" id="c-cerrar">✓ Cerrar cuenta</button>' : ''}</div>`}
+  </div>`;
   const monto = $('#c-monto', box);
+  let limpio = true;
   const ajustarMetodo = () => {
     const mm = m(); if (!mm || !monto) return;
     $('#c-cur', box).textContent = mm.moneda === 'USD' ? '$' : 'Bs';
     monto.value = cobro.sugeridos[mm.code] ?? '';
+    limpio = true;
     $('#c-ref', box).classList.toggle('hidden', !mm.lleva_referencia);
+    $('#c-entry', box).classList.toggle('con-ref', !!mm.lleva_referencia);
   };
   ajustarMetodo();
+  monto?.addEventListener('input', () => { limpio = false; });
   $$('[data-m]', box).forEach(b => b.onclick = () => { panelEstado.metodo = b.dataset.m; $$('[data-m]', box).forEach(x => x.classList.toggle('on', x === b)); ajustarMetodo(); });
-  let limpio = true;
   $$('.numpad .key', box).forEach(k => k.onclick = () => {
     const v = k.dataset.k;
+    if (v === 'exacto') return ajustarMetodo();
+    if (v === 'C') { monto.value = ''; limpio = false; return; }
     if (limpio) { monto.value = ''; limpio = false; }
     if (v === '⌫') monto.value = monto.value.slice(0, -1);
     else if (v === '.' && monto.value.includes('.')) return;
     else monto.value += v;
   });
-  $('#c-exacto', box)?.addEventListener('click', () => { ajustarMetodo(); limpio = true; });
   $('#c-pagar', box)?.addEventListener('click', async () => {
     const mm = m(); const amount = Number(String(monto.value).replace(',', '.'));
     if (!(amount > 0)) return toast('Escribe el monto', 'warn');
     const ref = $('#c-ref', box).value.trim();
-    if (mm.lleva_referencia && !ref) return toast('Este método lleva referencia', 'warn');
+    if (mm.lleva_referencia && !ref) { $('#c-ref', box).focus(); return toast('Este método lleva referencia', 'warn'); }
+    const btn = $('#c-pagar', box); btn.disabled = true;
     try {
       await POST(`/api/mesas/${o.id}/pagos`, { method: mm.code, amount, referencia: ref });
       toast(`${mm.etiqueta}: ${mm.moneda === 'USD' ? fmt$(amount) : fmtBs(amount)}`, 'ok', 'Pago registrado');
       await recargarPanel();
-    } catch (e) { errorUI(e); }
+    } catch (e) { errorUI(e); btn.disabled = false; }
   });
   $('#c-serv', box)?.addEventListener('click', async () => {
     const v = await modal({ titulo: 'Servicio', campos: [{ name: 'pct', label: 'Porcentaje de servicio', type: 'chips', options: [[0, '0%'], [5, '5%'], [10, '10%']], value: cobro.pct_servicio }] });
@@ -275,8 +283,12 @@ async function cerrarCuenta(o, cobro, extra = {}) {
     cobrado();
     const id = o.id;
     cerrarPanel();
-    const r = await modal({ titulo: `Cuenta #${id} cobrada`, texto: '¿Imprimir el recibo?', ok: 'Ver recibo', cancelar: 'Listo' });
-    if (r) { const t = await GET(`/api/mesas/${id}/recibo`); verTicket('Recibo', t.texto); }
+    if (S.impresion && S.impresion.disponible && S.impresion.auto_al_cerrar) {   // Configuración: imprimir solo al cerrar
+      const t = await GET(`/api/mesas/${id}/recibo`); await imprimirTicket(t.texto); return;
+    }
+    const puede = S.impresion && S.impresion.disponible;
+    const r = await modal({ titulo: `Cuenta #${id} cobrada`, texto: '¿Imprimir el recibo?', ok: puede ? '🖨 Imprimir recibo' : 'Ver recibo', cancelar: 'Listo' });
+    if (r) { const t = await GET(`/api/mesas/${id}/recibo`); ticketDirecto('Recibo', t.texto); }
   } catch (e) {
     if (e.codigo === 'SOBRANTE') {
       const d = e.detail;
@@ -295,7 +307,7 @@ async function cerrarCuenta(o, cobro, extra = {}) {
 // ---------------------------------------------------------------- acciones de cuenta
 async function accionCuenta(a, o, cobro) {
   try {
-    if (a === 'precuenta') { const t = await GET(`/api/mesas/${o.id}/precuenta`); return verTicket('Pre-cuenta', t.texto); }
+    if (a === 'precuenta') { const t = await GET(`/api/mesas/${o.id}/precuenta`); return ticketDirecto('Pre-cuenta', t.texto); }
     if (a === 'mover') {
       const cat = await GET('/api/catalogo-mesas');
       const libres = cat.mesas.filter(m => !cat.ocupadas.includes(m));
@@ -479,8 +491,33 @@ async function iniciarBillar(m, promos) {
 }
 
 // ---------------------------------------------------------------- CUENTAS DEL DÍA
+let cuentasTab = 'cuentas';
 RENDER.cuentas = async c => {
-  const fecha = c.dataset.fecha || '';
+  if (operaTodo()) {
+    c.innerHTML = '';
+    const bar = h(`<div class="chips" style="margin-bottom:16px"><button class="chip ${cuentasTab === 'cuentas' ? 'on' : ''}" data-ct="cuentas">🧾 Cuentas</button>
+      <button class="chip ${cuentasTab === 'mov' ? 'on' : ''}" data-ct="mov">🕘 Registro de movimientos</button></div>`);
+    $$('[data-ct]', bar).forEach(b => b.onclick = () => { cuentasTab = b.dataset.ct; refrescar(); });
+    const box = h('<div></div>'); c.append(bar, box);
+    if (cuentasTab === 'mov') return movimientos(box, c);
+    box.dataset.fecha = c.dataset.fecha || '';
+    return cuentasDelDia(box, c);
+  }
+  return cuentasDelDia(c, c);
+};
+async function movimientos(box, c) {
+  const desde = c.dataset.movDesde || (S.dia && (S.dia.fecha || S.dia.fecha_negocio)) || '';
+  const r = await GET('/api/movimientos' + (desde ? `?desde=${desde}` : ''));
+  box.innerHTML = `<div class="section-head"><span class="muted">Desde</span><input type="date" class="input" id="mv-d" value="${esc(desde)}" style="width:auto">
+    <div class="grow"></div><span class="faint">${r.length} movimiento(s)</span></div>
+    <div class="table-wrap"><table class="t"><thead><tr><th>Hora</th><th>Qué pasó</th><th>Cuenta</th><th>Cliente</th><th>Mesa</th><th>Detalle</th><th>Usuario</th></tr></thead><tbody>
+    ${r.map(x => `<tr><td class="faint">${esc(x.creado_en)}</td><td><span class="badge">${esc(x.tipo_texto || x.tipo)}</span></td><td>${x.order_id ? '#' + x.order_id : ''}</td>
+      <td>${esc(x.cliente || '')}</td><td>${esc(x.desde || '')}${x.hasta ? ' → ' + esc(x.hasta) : ''}</td><td class="faint">${esc(x.detalle || '')}</td><td>${esc(x.usuario || '')}</td></tr>`).join('')
+      || '<tr><td colspan="7" class="muted" style="text-align:center;padding:28px">Sin movimientos</td></tr>'}</tbody></table></div>`;
+  $('#mv-d', box).onchange = e => { c.dataset.movDesde = e.target.value; refrescar(); };
+}
+async function cuentasDelDia(c, raiz) {
+  const fecha = raiz.dataset.fecha || '';
   const r = await GET('/api/cuentas' + (fecha ? `?fecha=${fecha}` : ''));
   const est = { ABIERTA: 'felt', PAGADA: 'blue', CANCELADA: 'red', UNIDA: '' };
   const pagadas = r.cuentas.filter(x => x.status === 'PAGADA');
@@ -501,13 +538,13 @@ RENDER.cuentas = async c => {
         ${x.status === 'PAGADA' ? `<button class="btn sm ghost" data-rec="${x.id}">🧾</button><button class="btn sm" data-reab="${x.id}">↺ Reabrir</button>` : ''}</td></tr>`).join('')
       || '<tr><td colspan="8" class="muted" style="text-align:center;padding:30px">Sin cuentas</td></tr>';
     $$('[data-ver]').forEach(b => b.onclick = () => abrirPanel(Number(b.dataset.ver)));
-    $$('[data-rec]').forEach(b => b.onclick = async () => { try { const t = await GET(`/api/mesas/${b.dataset.rec}/recibo`); verTicket('Recibo', t.texto); } catch (e) { errorUI(e); } });
+    $$('[data-rec]').forEach(b => b.onclick = async () => { try { const t = await GET(`/api/mesas/${b.dataset.rec}/recibo`); verTicket(`Recibo #${b.dataset.rec}`, t.texto); } catch (e) { errorUI(e); } });
     $$('[data-reab]').forEach(b => b.onclick = () => reabrir(Number(b.dataset.reab)));
   };
   pintar('');
   $$('#cu-f .chip').forEach(b => b.onclick = () => { $$('#cu-f .chip').forEach(x => x.classList.toggle('on', x === b)); pintar(b.dataset.f); });
-  $('#cu-fecha').onchange = e => { c.dataset.fecha = e.target.value; refrescar(); };
-};
+  $('#cu-fecha').onchange = e => { raiz.dataset.fecha = e.target.value; refrescar(); };
+}
 async function reabrir(id) {
   try {
     const p = await GET(`/api/cuentas/${id}/reabrir`);
@@ -537,28 +574,32 @@ RENDER.porcobrar = async c => {
   for (const cl of r.clientes) {
     const p = h(`<div class="panel"><div class="row" style="margin-bottom:10px"><div class="grow"><b style="font-size:16px">${esc(cl.cliente)}</b>
       <div class="faint" style="font-size:12.5px">Responsable: ${esc(cl.responsables.join(', '))} · ${cl.n_pendientes} cuenta(s)</div></div>
-      <div style="text-align:right"><div class="money" style="font-size:20px">${fmt$(cl.saldo_usd)}</div><div class="faint num">${fmtBs(cl.saldo_bs_bcv)}</div></div></div>
+      <div style="text-align:right"><div class="money" style="font-size:20px">${fmt$(cl.saldo_usd)}</div><div class="faint num">${fmtBs(cl.saldo_bs_bcv)}</div></div>
+      ${esAdmin() ? `<button class="btn sm" data-pdf="${esc(cl.cliente)}" title="Estado de cuenta en PDF">⬇ PDF</button>` : ''}</div>
       <div class="table-wrap"><table class="t"><thead><tr><th>Fecha</th><th>Mesa</th><th>Estado</th><th class="r">Total</th><th class="r">Pagado</th><th class="r">Saldo</th><th></th></tr></thead><tbody>
       ${cl.cuentas.map(x => `<tr><td>${esc(x.fecha)}</td><td>${esc(x.mesa)}</td><td><span class="badge ${x.estado === 'PENDIENTE' ? 'gold' : 'felt'}">${esc(x.estado)}</span></td>
         <td class="r">${fmt$(x.total_usd)}</td><td class="r">${fmt$(x.pagado_usd)}</td><td class="r money">${fmt$(x.saldo_usd)}</td>
         <td class="r">${x.saldo_usd > 0.004 ? `<button class="btn gold sm" data-cob="${x.id}">Cobrar</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`);
     $$('[data-cob]', p).forEach(b => b.onclick = () => { panelEstado.tab = 'cobro'; abrirPanelCredito(Number(b.dataset.cob)); });
+    $$('[data-pdf]', p).forEach(b => b.onclick = () => descargar(`/api/reportes/estado-cuenta/pdf?cliente=${encodeURIComponent(b.dataset.pdf)}`, `estado_cuenta_${b.dataset.pdf}.pdf`));
     box.appendChild(p);
   }
 };
 async function abrirPanelCredito(id) {
-  // las cuentas a crédito de días anteriores no salen en /api/mesas (que es solo el día de hoy): cobro directo
+  // las cuentas a crédito de días anteriores no salen en /api/mesas (que es solo el día de hoy): se cobran en una ventana
   const cobro = await GET(`/api/mesas/${id}/cobro`);
   const o = { id, mesa: 'Crédito', cliente: cobro.responsable_credito, mesero: cobro.mesero, es_credito: true, responsable_credito: cobro.responsable_credito, items: [{}] };
   const box = h('<div></div>');
-  const m = modal({ titulo: `Cobrar cuenta a crédito #${id}`, html: box, ok: false, cancelar: 'Cerrar', ancho: true });
-  const pintar = async () => { const cb = await GET(`/api/mesas/${id}/cobro`); pintarCobro(box, o, cb); };
-  const original = window.recargarPanel;
+  const recargarOriginal = window.recargarPanel, cerrarOriginal = window.cerrarPanel;
+  let cerrarVentana = () => { };
+  const restaurar = () => { window.recargarPanel = recargarOriginal; window.cerrarPanel = cerrarOriginal; };
   cuentaAbierta = null;
-  window.recargarPanel = async () => { try { await pintar(); } catch (e) { errorUI(e); } };
+  window.recargarPanel = async () => { try { pintarCobro(box, o, await GET(`/api/mesas/${id}/cobro`)); } catch (e) { errorUI(e); } };
+  window.cerrarPanel = () => { cerrarVentana(); };   // al cerrar la cuenta (cerrarCuenta) se cierra esta ventana
   pintarCobro(box, o, cobro);
-  await m;
-  window.recargarPanel = original;
+  await modal({ titulo: `Cobrar cuenta a crédito #${id} · ${cobro.responsable_credito}`, html: box, ok: false, cancelar: 'Cerrar', ancho: true,
+    alMontar: (body, ctx) => { cerrarVentana = () => ctx.cerrar(null); } });
+  restaurar();
   refrescar();
 }
 

@@ -54,7 +54,7 @@ RENDER.inventario = async c => {
       <div class="kpi"><div class="lbl">Bajo mínimo</div><div class="val" style="color:${bajos.length ? 'var(--red)' : 'inherit'}">${bajos.length}</div></div></div>
       <div class="section-head"><div class="search" style="margin:0;min-width:240px"><input class="input" id="i-b" placeholder="Buscar"></div><div class="grow"></div>
         <button class="btn" data-a="despacho">⇢ Despacho a barra</button><button class="btn" data-a="compra">＋ Compra</button>
-        <button class="btn" data-a="ajuste">± Ajuste</button><button class="btn primary" data-a="conteo">✓ Conteo físico</button></div><div id="i-t"></div>`;
+        <button class="btn" data-a="ajuste">± Ajuste</button><button class="btn" data-a="excel">⬆ Conteo desde Excel</button><button class="btn primary" data-a="conteo">✓ Conteo físico</button></div><div id="i-t"></div>`;
     const pintar = f => { f = (f || '').toLowerCase(); $('#i-t', box).innerHTML = tabla([
       { t: 'Producto', f: x => `<b>${esc(x.nombre)}</b><div class="faint" style="font-size:12px">${esc(x.categoria)}</div>` },
       { t: 'Barra', r: 1, f: x => fmtNum(x.barra) }, { t: 'Almacén', r: 1, f: x => fmtNum(x.almacen) },
@@ -96,11 +96,51 @@ RENDER.inventario = async c => {
     $('#i-x', box).onclick = () => descargar('/api/reportes/inventario-general/excel', 'inventario_general.xlsx');
   } else {
     const r = await GET('/api/inventario/conteos');
-    box.innerHTML = tabla([{ t: 'Fecha', f: x => esc(x.fecha || x.the_date || '') }, { t: 'Usuario', f: x => esc(x.usuario || '') },
-      { t: 'Productos', r: 1, f: x => fmtNum(x.n || x.productos || 0) }, { t: 'Diferencia', r: 1, f: x => fmtNum(x.diferencia ?? x.dif ?? 0) }], r, 'Todavía no hay conteos registrados');
+    box.innerHTML = `<p class="muted" style="margin-top:0">Cada conteo físico guarda lo esperado, lo contado y lo vendido, para ver qué faltó o sobró.</p>` + tabla([
+      { t: 'Fecha', f: x => esc(x.fecha) }, { t: 'Contó', f: x => esc(x.usuario) }, { t: 'Productos', r: 1, f: x => fmtNum(x.n) },
+      { t: '', r: 1, f: x => `<button class="btn sm" data-inf="${esc(x.fecha)}|${esc(x.usuario)}">Ver informe</button>` }], r, 'Todavía no hay conteos registrados');
+    $$('[data-inf]', box).forEach(b => b.onclick = () => { const [f, u] = b.dataset.inf.split('|'); informeConteo(f, u); });
   }
 };
+async function informeConteo(fecha, usuario) {
+  try {
+    const r = await GET(`/api/inventario/conteos/informe?fecha=${encodeURIComponent(fecha)}&usuario=${encodeURIComponent(usuario)}`);
+    const t = r.totales;
+    const html = h(`<div><div class="kpis">
+        <div class="kpi"><div class="lbl">Iguales</div><div class="val">${t.iguales}</div><div class="sub">de ${t.n}</div></div>
+        <div class="kpi"><div class="lbl">Faltan</div><div class="val" style="color:var(--red)">${t.faltan}</div><div class="sub">${fmt$(t.valor_faltante)}</div></div>
+        <div class="kpi"><div class="lbl">Sobran</div><div class="val" style="color:var(--felt)">${t.sobran}</div><div class="sub">${fmt$(t.valor_sobrante)}</div></div>
+        <div class="kpi"><div class="lbl">Neto</div><div class="val money">${fmt$(t.valor_neto)}</div></div></div>
+      ${tabla([{ t: 'Producto', f: x => `<b>${esc(x.producto)}</b><div class="faint" style="font-size:12px">${esc(x.ubicacion)}</div>` },
+        { t: 'Inicial', r: 1, f: x => fmtNum(x.inicial) }, { t: 'Entradas', r: 1, f: x => fmtNum(x.entradas) }, { t: 'Vendido', r: 1, f: x => fmtNum(x.vendido) },
+        { t: 'Mermas', r: 1, f: x => fmtNum(x.mermas) }, { t: 'Esperado', r: 1, f: x => fmtNum(x.esperado) }, { t: 'Contado', r: 1, f: x => `<b>${fmtNum(x.contado)}</b>` },
+        { t: 'Dif.', r: 1, f: x => `<b style="color:${x.diferencia < 0 ? 'var(--red)' : x.diferencia > 0 ? 'var(--felt)' : 'inherit'}">${x.diferencia > 0 ? '+' : ''}${fmtNum(x.diferencia)}</b>` },
+        { t: 'Valor', r: 1, f: x => fmt$(x.valor) }], r.filas)}</div>`);
+    modal({ titulo: `Conteo del ${fecha} · ${usuario}`, html, ok: false, cancelar: 'Cerrar', ancho: true });
+  } catch (e) { errorUI(e); }
+}
+async function conteoDesdeExcel() {
+  const input = h('<input type="file" accept=".xlsx,.xlsm">');
+  input.onchange = async () => {
+    const archivo = input.files[0]; if (!archivo) return;
+    const fd = () => { const f = new FormData(); f.append('archivo', archivo); return f; };
+    try {
+      const v = await api('/api/inventario/conteo/plantilla', { method: 'POST', body: fd() });
+      const html = h(`<div><p class="muted">Contado por <b>${esc(v.contado_por || '—')}</b> el ${esc(v.fecha || '')}. ${v.iguales} producto(s) iguales al sistema.</p>
+        ${(v.errores || []).length ? `<p style="color:var(--red)">${v.errores.map(esc).join('<br>')}</p>` : ''}
+        ${(v.no_encontrados || []).length ? `<p class="faint">No encontrados: ${v.no_encontrados.map(esc).join(', ')}</p>` : ''}
+        ${tabla([{ t: 'Producto', f: x => esc(x.producto) }, { t: 'Lugar', f: x => esc(x.ubicacion) }, { t: 'Sistema', r: 1, f: x => fmtNum(x.sistema) },
+          { t: 'Contado', r: 1, f: x => `<b>${fmtNum(x.contado)}</b>` }, { t: 'Diferencia', r: 1, f: x => `<b style="color:${x.diferencia < 0 ? 'var(--red)' : 'var(--felt)'}">${x.diferencia > 0 ? '+' : ''}${fmtNum(x.diferencia)}</b>` }],
+          v.cambios, 'Todo coincide con el sistema')}</div>`);
+      const ok = await modal({ titulo: 'Conteo desde la plantilla', html, ancho: true, ok: 'Aplicar conteo',
+        alAceptar: () => conPin(pin => api(`/api/inventario/conteo/plantilla?aplicar=true&admin_pin=${encodeURIComponent(pin)}`, { method: 'POST', body: fd() })) });
+      if (ok) { toast('Conteo aplicado'); refrescar(); }
+    } catch (e) { errorUI(e); }
+  };
+  input.click();
+}
 async function accionInventario(a, filas) {
+  if (a === 'excel') return conteoDesdeExcel();
   try {
     if (a === 'despacho' || a === 'compra') {
       const sel = selectorProductos(a === 'despacho' ? 'Cuánto pasa del almacén a la barra' : 'Cuánto entra al almacén');
@@ -212,6 +252,12 @@ async function cerrarDia(id, fecha, flags) {
       const v = await modal({ titulo: 'Diferencia de caja', texto: e.message, ok: 'Declararla como gasto', cancelar: 'Cancelar',
         campos: [{ name: 'forzar', label: 'Cerrar sin declararla (queda solo como dato)', type: 'checkbox' }] });
       if (v) return cerrarDia(id, fecha, { ...flags, confirmar_pendientes: true, declarar_diferencia: !v.forzar, forzar: !!v.forzar });
+    } else if (e.status === 409 && e.codigo === 'PENDIENTES') {
+      const d = e.detail;
+      const lista = [...(d.cuentas || []).map(x => `• ${x.mesa}${x.cliente ? ' · ' + x.cliente : ''} — ${fmt$(x.total)} (#${x.id})`),
+                     ...(d.billares || []).map(x => `• ${x.mesa || x} con el cronómetro corriendo`)].join('\n');
+      const ir = await modal({ titulo: 'Quedan cosas abiertas', texto: `Antes de cerrar el día hay que cobrar o cancelar:\n\n${lista}`, ok: 'Ir a Mesas', cancelar: 'Cerrar' });
+      if (ir) window.ir('mesas');
     } else if (e.status === 409 && !flags.confirmar_pendientes) {
       if (await confirmar('Hay pendientes', e.message + '\n\n¿Cerrar de todos modos?', 'Cerrar igual', true)) return cerrarDia(id, fecha, { ...flags, confirmar_pendientes: true });
     } else errorUI(e);
@@ -232,7 +278,7 @@ RENDER.gastos = async c => {
     { t: 'Fecha', f: x => esc(x.fecha) }, { t: 'Categoría', f: x => esc(etq[x.categoria] || x.categoria) }, { t: 'Descripción', f: x => esc(x.descripcion || '') },
     { t: 'Monto', r: 1, f: x => `<span class="money">${fmt$(x.monto_usd)}</span>` },
     { t: 'Estado', f: x => `<span class="badge ${x.estado === 'PAGADO' ? 'felt' : 'gold'}">${esc(x.estado)}</span>${x.metodo_pago ? `<div class="faint" style="font-size:11.5px">${esc(x.metodo_pago)}</div>` : ''}` },
-    { t: '', r: 1, f: x => x.estado !== 'PAGADO' ? `<button class="btn sm" data-pg="${x.id}">Pagar</button>` : '' }], r.gastos, 'Sin gastos en el período');
+    { t: '', r: 1, f: x => `<button class="btn ghost sm" data-ed="${x.id}" title="Editar">✎</button>${x.estado !== 'PAGADO' ? `<button class="btn sm" data-pg="${x.id}">Pagar</button>` : ''}` }], r.gastos, 'Sin gastos en el período');
   $('#g-d').onchange = e => { c.dataset.desde = e.target.value; refrescar(); };
   $('#g-h').onchange = e => { c.dataset.hasta = e.target.value; refrescar(); };
   $('#g-n').onclick = async () => {
@@ -242,6 +288,17 @@ RENDER.gastos = async c => {
       { name: 'fecha', label: 'Fecha', type: 'date', value: hoyISO(), required: true }], alAceptar: x => POST('/api/gastos', x) });
     if (v) { toast('Gasto registrado'); refrescar(); }
   };
+  $$('[data-ed]', c).forEach(b => b.onclick = async () => {
+    const g = r.gastos.find(x => x.id === Number(b.dataset.ed));
+    const v = await modal({ titulo: 'Editar gasto', texto: 'El monto se carga en $ (el original quedó convertido con la tasa de su fecha).', campos: [
+      { name: 'categoria', label: 'Categoría', type: 'select', value: g.categoria, options: r.categorias.map(x => [x.code, x.etiqueta]) },
+      { name: 'descripcion', label: 'Descripción', value: g.descripcion },
+      { name: 'monto', label: 'Monto', type: 'number', step: '0.01', value: g.monto_usd, required: true },
+      { name: 'moneda', label: 'Moneda', type: 'chips', options: [['USD', '$'], ['BS', 'Bs']], value: 'USD' },
+      { name: 'fecha', label: 'Fecha', type: 'date', value: g.fecha, required: true }],
+      alAceptar: x => PUT(`/api/gastos/${g.id}`, x) });
+    if (v) { toast('Gasto actualizado'); refrescar(); }
+  });
   $$('[data-pg]', c).forEach(b => b.onclick = async () => {
     const v = await modal({ titulo: 'Pagar gasto', campos: [{ name: 'metodo', label: 'Método', type: 'chips', options: S.metodos.filter(m => m.code !== 'TARJETA_CREDITO_BS').map(m => [m.code, m.etiqueta]) }],
       validar: x => !x.metodo ? 'Elige el método' : null, alAceptar: x => POST(`/api/gastos/${b.dataset.pg}/pagar`, x) });
@@ -264,12 +321,19 @@ RENDER.reportes = async c => {
   };
   if (repTab === 'centro') {
     const f = filtroFechas();
-    const r = await GET(`/api/reportes/centro?desde=${desde}&hasta=${hasta}`);
+    const mes = c.dataset.mesero || '', cat = c.dataset.categoria || '';
+    const q = `desde=${desde}&hasta=${hasta}${mes ? '&mesero=' + encodeURIComponent(mes) : ''}${cat ? '&categoria=' + encodeURIComponent(cat) : ''}`;
+    const r = await GET(`/api/reportes/centro?${q}`);
     const k = r.kpis;
-    f.append(h('<button class="btn sm">⬇ Excel</button>'), h('<button class="btn sm">⬇ PDF</button>'));
-    const [bx, bp] = $$('button', f);
-    bx.onclick = () => descargar(`/api/reportes/centro/excel?desde=${desde}&hasta=${hasta}`, `ventas_${desde}_${hasta}.xlsx`);
-    bp.onclick = () => descargar(`/api/reportes/centro/pdf?desde=${desde}&hasta=${hasta}`, `ventas_${desde}_${hasta}.pdf`);
+    const selM = h(`<select class="input" style="width:auto"><option value="">Todos los meseros</option>${(r.filtros.meseros || []).map(x => `<option ${x === mes ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`);
+    const selC = h(`<select class="input" style="width:auto"><option value="">Todas las categorías</option>${(r.filtros.categorias || []).map(x => `<option ${x === cat ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`);
+    selM.onchange = () => { c.dataset.mesero = selM.value; refrescar(); };
+    selC.onchange = () => { c.dataset.categoria = selC.value; refrescar(); };
+    const bx = h('<button class="btn sm">⬇ Excel</button>'), bp = h('<button class="btn sm">⬇ PDF</button>');
+    f.insertBefore(selC, f.querySelector('.grow')); f.insertBefore(selM, selC);
+    f.append(bx, bp);
+    bx.onclick = () => descargar(`/api/reportes/centro/excel?${q}`, `ventas_${desde}_${hasta}.xlsx`);
+    bp.onclick = () => descargar(`/api/reportes/centro/pdf?${q}`, `ventas_${desde}_${hasta}.pdf`);
     const max = Math.max(1, ...r.por_dia.map(d => d.total));
     box.appendChild(h(`<div>
       <div class="kpis">
@@ -327,9 +391,25 @@ RENDER.reportes = async c => {
       { t: 'Valor costo', r: 1, f: x => `<span class="money">${fmt$(x.valor_costo)}</span>` }], r.filas.filter(x => !f || x.nombre.toLowerCase().includes(f)));
       $$('[data-c]', box).forEach(b => b.onclick = async () => {
         const x = r.filas.find(y => y.id === Number(b.dataset.c));
-        const v = await modal({ titulo: `Costo de ${x.nombre}`, campos: [{ name: 'costo', label: 'Costo en $ por unidad (vacío para borrar)', type: 'number', step: '0.0001', value: x.costo || '' }],
+        const tasaHoy = (S.dia && S.dia.tasa) || 0;
+        const v = await modal({ titulo: `Costo de ${x.nombre}`,
+          texto: 'Escribe el costo por unidad en $, o usa la calculadora: lo que pagas por la presentación (caja, botella, kilo, bolsa…) y cuántas unidades vendibles rinde.',
+          campos: [{ name: 'costo', label: 'Costo en $ por unidad vendida (vacío para borrar)', type: 'number', step: '0.0001', value: x.costo || '' },
+            { name: 'pres', label: 'Calculadora · costo de la presentación', type: 'number', step: '0.01' },
+            { name: 'mon', label: 'Moneda de ese costo', type: 'chips', options: [['BS', 'Bs'], ['USD', '$']], value: 'BS' },
+            { name: 'unid', label: 'Unidades vendibles que rinde (ej. 24 cervezas por caja, 13 tragos por botella)', type: 'number', step: '0.01' },
+            { name: 'tasa', label: 'Tasa Bs/$ para convertir', type: 'number', step: '0.0001', value: tasaHoy || '' }],
+          alMontar: body => {
+            const calc = () => {
+              const pres = Number($('[name="pres"]', body).value), unid = Number($('[name="unid"]', body).value), tasa = Number($('[name="tasa"]', body).value);
+              const mon = $('[name="mon"]', body).dataset.valor;
+              if (pres > 0 && unid > 0 && (mon === 'USD' || tasa > 0)) $('[name="costo"]', body).value = ((mon === 'USD' ? pres : pres / tasa) / unid).toFixed(4);
+            };
+            $$('[name="pres"],[name="unid"],[name="tasa"]', body).forEach(i => i.addEventListener('input', calc));
+            $$('[name="mon"] .chip', body).forEach(ch => ch.addEventListener('click', () => setTimeout(calc, 0)));
+          },
           alAceptar: v => PUT('/api/valoracion/costos', { cambios: { [x.id]: v.costo } }) });
-        if (v) refrescar();
+        if (v) { toast('Costo guardado'); refrescar(); }
       });
     };
     pintar(''); $('#v-b', box).oninput = e => pintar(e.target.value);
@@ -339,36 +419,76 @@ RENDER.reportes = async c => {
 
 // ---------------------------------------------------------------- PRODUCTOS
 RENDER.productos = async c => {
-  const r = await GET('/api/admin/productos');
-  c.innerHTML = `<div class="section-head"><div class="search" style="margin:0;min-width:240px"><input class="input" id="pr-b" placeholder="Buscar"></div>
+  const inactivos = c.dataset.inactivos === '1';
+  const r = await GET('/api/admin/productos' + (inactivos ? '?incluir_inactivos=true' : ''));
+  c.innerHTML = `<div class="section-head"><div class="search" style="margin:0;min-width:220px"><input class="input" id="pr-b" placeholder="Buscar"></div>
     <select class="input" id="pr-c" style="width:auto"><option value="">Todas las categorías</option>${r.categorias.map(x => `<option>${esc(x)}</option>`).join('')}</select>
-    <div class="grow"></div><button class="btn" id="pr-x">⬇ Plantilla Excel</button><label class="btn">⬆ Importar<input type="file" accept=".xlsx" id="pr-i" hidden></label>
+    <label class="row" style="cursor:pointer;font-size:13px"><input type="checkbox" id="pr-in" ${inactivos ? 'checked' : ''}> Ver inactivos</label>
+    <div class="grow"></div><button class="btn" id="pr-x">⬇ Plantilla Excel</button><button class="btn" id="pr-i">⬆ Importar</button>
     <button class="btn primary" id="pr-n">＋ Producto</button></div><div id="pr-t"></div>`;
+  const nombre = id => (r.productos.find(x => x.id === id) || {}).name || `#${id}`;
   const pintar = () => { const f = $('#pr-b').value.toLowerCase(), cat = $('#pr-c').value;
-    $('#pr-t').innerHTML = tabla([{ t: 'Producto', f: x => `<b>${esc(x.name)}</b>${x.active ? '' : ' <span class="badge red">Inactivo</span>'}` }, { t: 'Categoría', f: x => `<span class="faint">${esc(x.category)}</span>` },
+    $('#pr-t').innerHTML = tabla([{ t: 'Producto', f: x => `<b>${esc(x.name)}</b>${x.active ? '' : ' <span class="badge red">Inactivo</span>'}${x.componentes && x.componentes.length ? `<div class="faint" style="font-size:12px">Receta: ${x.componentes.map(k => `${fmtNum(k.quantity)}× ${esc(nombre(k.component_product_id))}`).join(', ')}</div>` : ''}` },
+      { t: 'Categoría', f: x => `<span class="faint">${esc(x.category)}</span>` },
       { t: 'Precio', r: 1, f: x => `<span class="money">${fmt$(x.price)}</span>` }, { t: 'Costo', r: 1, f: x => x.costo_usd ? fmt$(x.costo_usd) : '—' },
       { t: 'Stock', r: 1, f: x => `${fmtNum(x.stock)} / ${fmtNum(x.stock_almacen)}` },
-      { t: '', r: 1, f: x => `<button class="btn ghost sm" data-e="${x.id}">✎</button><button class="btn ghost sm" data-h="${x.id}">$ hist.</button>` }],
+      { t: '', r: 1, f: x => `<button class="btn ghost sm" data-e="${x.id}" title="Editar">✎</button><button class="btn ghost sm" data-rc="${x.id}" title="Receta">🧪</button><button class="btn ghost sm" data-h="${x.id}" title="Historial de precios">$</button>${x.active ? `<button class="btn ghost sm" data-del="${x.id}" title="Desactivar">🗑</button>` : ''}` }],
       r.productos.filter(x => (!cat || x.category === cat) && (!f || x.name.toLowerCase().includes(f))));
     $$('[data-e]').forEach(b => b.onclick = () => editarProducto(r, r.productos.find(x => x.id === Number(b.dataset.e))));
+    $$('[data-rc]').forEach(b => b.onclick = () => editarReceta(r, r.productos.find(x => x.id === Number(b.dataset.rc))));
+    $$('[data-del]').forEach(b => b.onclick = async () => {
+      const p = r.productos.find(x => x.id === Number(b.dataset.del));
+      if (!await confirmar(`Desactivar ${p.name}`, 'Deja de aparecer para vender. Las cuentas viejas que lo tienen no cambian.', 'Desactivar', true)) return;
+      try { await DEL(`/api/admin/productos/${p.id}`); toast('Producto desactivado'); await cargarCatalogos(); refrescar(); } catch (e) { errorUI(e); }
+    });
     $$('[data-h]').forEach(b => b.onclick = async () => { const ps = await GET(`/api/admin/productos/${b.dataset.h}/precios`);
-      aviso('Historial de precios', (Array.isArray(ps) ? ps : ps.precios || []).map(p => `${p.valid_from || p.desde}: ${fmt$(p.price ?? p.precio)}`).join('\n') || 'Sin historial'); });
+      const lista = Array.isArray(ps) ? ps : ps.precios || [];
+      modal({ titulo: 'Historial de precios', ok: false, cancelar: 'Cerrar', html: tabla([{ t: 'Desde', f: x => esc(x.valid_from || x.desde || '') }, { t: 'Precio', r: 1, f: x => fmt$(x.price ?? x.precio) }], lista, 'Sin historial') }); });
   };
   pintar();
   $('#pr-b').oninput = pintar; $('#pr-c').onchange = pintar;
+  $('#pr-in').onchange = e => { c.dataset.inactivos = e.target.checked ? '1' : ''; refrescar(); };
   $('#pr-n').onclick = () => editarProducto(r, null);
-  $('#pr-x').onclick = () => descargar('/api/admin/productos/plantilla', 'productos.xlsx');
-  $('#pr-i').onchange = async e => { const fd = new FormData(); fd.append('archivo', e.target.files[0]);
-    try { const x = await api('/api/admin/productos/plantilla', { method: 'POST', body: fd }); toast(`Importado: ${JSON.stringify(x).slice(0, 80)}`); refrescar(); } catch (er) { errorUI(er); } };
+  $('#pr-x').onclick = () => descargar('/api/admin/productos/plantilla', 'plantilla_productos.xlsx');
+  $('#pr-i').onclick = () => {
+    const input = h('<input type="file" accept=".xlsx">');
+    input.onchange = async () => {
+      const archivo = input.files[0]; if (!archivo) return;
+      if (!await confirmar('Importar productos', `Se van a crear o actualizar los productos y precios según "${archivo.name}". Conviene descargar la plantilla actual antes, como respaldo.`, 'Importar')) return;
+      const fd = new FormData(); fd.append('archivo', archivo);
+      try { const x = await api('/api/admin/productos/plantilla', { method: 'POST', body: fd });
+        const res = Object.entries(x || {}).filter(([, v]) => typeof v !== 'object').map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join('\n');
+        aviso('Importación terminada', res || 'Listo'); await cargarCatalogos(); refrescar(); } catch (er) { errorUI(er); }
+    };
+    input.click();
+  };
 };
 async function editarProducto(r, p) {
   const v = await modal({ titulo: p ? `Editar ${p.name}` : 'Nuevo producto', campos: [
     { name: 'name', label: 'Nombre', value: p?.name, required: true }, { name: 'category', label: 'Categoría', value: p?.category, list: r.categorias, required: true },
     { name: 'price', label: 'Precio $', type: 'number', step: '0.01', value: p?.price, required: true },
     ...(p ? [{ name: 'precio_desde', label: 'El precio nuevo aplica desde', type: 'date', value: hoyISO() }] : [{ name: 'stock_inicial', label: 'Stock inicial', type: 'number', value: 0 }]),
-    { name: 'multiplier', label: 'Unidades que descuenta (ej. tobo = 1)', type: 'number', value: p?.multiplier || 1 }],
+    { name: 'multiplier', label: 'Unidades que descuenta del inventario (ej. 1)', type: 'number', value: p?.multiplier || 1 }],
     alAceptar: x => p ? PUT(`/api/admin/productos/${p.id}`, { ...x, multiplier: x.multiplier || 1 }) : POST('/api/admin/productos', { ...x, multiplier: x.multiplier || 1 }) });
   if (v) { toast('Producto guardado'); await cargarCatalogos(); refrescar(); }
+}
+async function editarReceta(r, p) {
+  const filas = (p.componentes || []).map(k => ({ id: k.component_product_id, q: k.quantity }));
+  const box = h(`<div><p class="muted" style="margin-top:0">Insumos que se descuentan del inventario por cada <b>${esc(p.name)}</b> vendido. Déjalo vacío si se descuenta solo.</p><div data-l></div>
+    <button type="button" class="btn sm" data-add>＋ Agregar insumo</button></div>`);
+  const opciones = r.productos.filter(x => x.id !== p.id).map(x => `<option value="${x.id}">${esc(x.name)} · ${esc(x.category)}</option>`).join('');
+  const pintar = () => {
+    $('[data-l]', box).innerHTML = filas.map((f, i) => `<div class="payline"><select class="input grow" data-i="${i}">${opciones}</select>
+      <input class="input" type="number" step="0.01" min="0" value="${f.q}" data-q="${i}" style="width:90px"><button type="button" class="btn ghost sm" data-x="${i}">✕</button></div>`).join('') || '<p class="faint">Sin insumos.</p>';
+    $$('[data-i]', box).forEach(s => { s.value = filas[s.dataset.i].id; s.onchange = () => { filas[s.dataset.i].id = Number(s.value); }; });
+    $$('[data-q]', box).forEach(i => i.oninput = () => { filas[i.dataset.q].q = Number(i.value || 0); });
+    $$('[data-x]', box).forEach(b => b.onclick = () => { filas.splice(Number(b.dataset.x), 1); pintar(); });
+  };
+  $('[data-add]', box).onclick = () => { filas.push({ id: r.productos.find(x => x.id !== p.id).id, q: 1 }); pintar(); };
+  pintar();
+  const v = await modal({ titulo: `Receta · ${p.name}`, html: box, ancho: true, ok: 'Guardar receta',
+    alAceptar: () => PUT(`/api/admin/productos/${p.id}/receta`, { componentes: filas.filter(f => f.q > 0).map(f => [f.id, f.q]) }) });
+  if (v) { toast('Receta guardada'); refrescar(); }
 }
 
 // ---------------------------------------------------------------- NÓMINA
@@ -388,10 +508,23 @@ RENDER.nomina = async c => {
     g.appendChild(card);
   });
   $('#n-n').onclick = () => editarEmpleado(r.areas, null);
-  $('#n-h').onclick = async () => { const hs = await GET('/api/nomina/historial'); const lista = Array.isArray(hs) ? hs : hs.pagos || [];
-    modal({ titulo: 'Historial de nómina', ok: false, cancelar: 'Cerrar', ancho: true, html: tabla([{ t: 'Fecha', f: x => esc(x.fecha || x.created_at || '') },
-      { t: 'Empleado', f: x => esc(x.empleado || x.nombre || '') }, { t: 'Período', f: x => `${esc(x.desde || '')} → ${esc(x.hasta || '')}` },
-      { t: 'Neto', r: 1, f: x => `<span class="money">${fmt$(x.neto_usd ?? x.neto ?? 0)}</span>` }], lista) }); };
+  $('#n-h').onclick = async () => {
+    const lista = await GET('/api/nomina/historial');
+    const html = h(`<div>${tabla([{ t: 'Pagado', f: x => `<span class="faint">${esc((x.created_at || '').replace('T', ' ').slice(0, 16))}</span>` },
+      { t: 'Empleado', f: x => `<b>${esc(x.empleado)}</b>` }, { t: 'Período', f: x => `${esc(x.desde)} → ${esc(x.hasta)}` },
+      { t: 'Sueldo', r: 1, f: x => fmt$(x.sueldo_usd) }, { t: 'Propinas', r: 1, f: x => fmt$(x.propinas_usd) }, { t: 'Créditos', r: 1, f: x => `-${fmt$(x.creditos_usd)}` },
+      { t: 'Vales', r: 1, f: x => `-${fmt$(x.vales_usd)}` }, { t: 'Total', r: 1, f: x => `<span class="money">${fmt$(x.total_usd)}</span>` },
+      { t: 'Saldo', r: 1, f: x => x.saldo_pendiente_usd > 0.004 ? `<span class="badge gold">${fmt$(x.saldo_pendiente_usd)}</span>` : '' },
+      { t: '', r: 1, f: x => x.anulado ? '<span class="badge red">Anulado</span>' : `<button class="btn ghost sm" data-rec="${x.id}">⬇ Recibo</button><button class="btn ghost sm" data-an="${x.id}">Anular</button>` }], lista, 'Todavía no hay pagos de nómina')}</div>`);
+    modal({ titulo: 'Historial de nómina', html, ok: false, cancelar: 'Cerrar', ancho: true,
+      alMontar: (body, ctx) => {
+        $$('[data-rec]', body).forEach(b => b.onclick = () => descargar(`/api/nomina/pagos/${b.dataset.rec}/recibo`, `recibo_nomina_${b.dataset.rec}.pdf`));
+        $$('[data-an]', body).forEach(b => b.onclick = async () => {
+          if (!await confirmar('Anular pago de nómina', 'Se revierten sus efectos (propinas, créditos y vales vuelven a quedar pendientes).', 'Anular', true)) return;
+          try { await POST(`/api/nomina/pagos/${b.dataset.an}/anular`); toast('Pago anulado'); ctx.cerrar(null); } catch (e) { errorUI(e); }
+        });
+      } });
+  };
 };
 async function editarEmpleado(areas, e) {
   const v = await modal({ titulo: e ? `Editar ${e.nombre}` : 'Nuevo empleado', campos: [
@@ -407,15 +540,29 @@ async function valeEmpleado(e) {
   if (v) toast('Vale registrado');
 }
 async function pagarEmpleado(e) {
-  const v = await modal({ titulo: `Nómina de ${e.nombre}`, campos: [{ name: 'desde', label: 'Desde', type: 'date', value: primeroDeMes(), required: true }, { name: 'hasta', label: 'Hasta', type: 'date', value: hoyISO(), required: true },
-    { name: 'tasa', label: 'Tasa Bs/$ (opcional)', type: 'number', step: '0.0001', value: S.dia?.tasa || '' }], ok: 'Calcular' });
+  const v = await modal({ titulo: `Nómina de ${e.nombre}`, campos: [{ name: 'desde', label: 'Desde', type: 'date', value: primeroDeMes(), required: true },
+    { name: 'hasta', label: 'Hasta', type: 'date', value: hoyISO(), required: true },
+    { name: 'tasa', label: 'Tasa Bs/$ de esta nómina', type: 'number', step: '0.0001', value: S.dia?.tasa || '' }], ok: 'Calcular' });
   if (!v) return;
   try {
-    const calc = await POST(`/api/nomina/empleados/${e.id}/calcular`, v);
-    const filas = Object.entries(calc).filter(([, x]) => typeof x === 'number').map(([k, x]) => `<div class="row" style="padding:5px 0;border-bottom:1px solid var(--line)"><span class="grow muted">${esc(k.replace(/_/g, ' '))}</span><b class="num">${fmtNum(x)}</b></div>`).join('');
-    const ok = await modal({ titulo: `Pagar a ${e.nombre}`, html: `<div>${filas}</div>`, campos: [{ name: 'nota', label: 'Nota' }], ok: 'Registrar pago',
-      alAceptar: x => POST(`/api/nomina/empleados/${e.id}/pagar`, { ...v, nota: x.nota }) });
-    if (ok) { toast('Pago registrado'); if (ok.pago_id) { const rc = await GET(`/api/nomina/pagos/${ok.pago_id}/recibo`).catch(() => null); if (rc && rc.texto) verTicket('Recibo de nómina', rc.texto); } }
+    const c = await POST(`/api/nomina/empleados/${e.id}/calcular`, v);
+    const fila = (t, val, cls = '') => `<div class="row" style="padding:7px 0;border-bottom:1px solid var(--line)"><span class="grow ${cls}">${t}</span><b class="num">${val}</b></div>`;
+    const html = h(`<div>
+      ${fila('Sueldo del período', fmt$(c.sueldo))}
+      ${fila(`Propinas pendientes (${c.n_propinas})`, '+' + fmt$(c.propinas), 'muted')}
+      ${fila(`Consumo a crédito (${(c.detalle_creditos || []).length} cuenta(s))`, '-' + fmt$(c.creditos), 'muted')}
+      ${fila(`Vales (${(c.detalle_vales || []).length})`, '-' + fmt$(c.vales), 'muted')}
+      <div class="row" style="padding:12px 0 4px"><span class="grow"><b>Total a pagar</b></span><span style="text-align:right"><div class="money" style="font-size:24px">${fmt$(c.total)}</div><div class="faint num">${fmtBs(c.total_bs)} · tasa ${fmtNum(c.tasa)}</div></span></div>
+      ${(c.detalle_creditos || []).length ? `<details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Ver cuentas a crédito</summary>${tabla([{ t: 'Fecha', f: x => esc(x.fecha || '') }, { t: 'Cuenta', f: x => '#' + (x.id || x.order_id || '') }, { t: 'Monto', r: 1, f: x => fmt$(x.saldo_usd ?? x.monto ?? x.total_usd ?? 0) }], c.detalle_creditos)}</details>` : ''}
+      ${(c.detalle_vales || []).length ? `<details style="margin-top:8px"><summary class="muted" style="cursor:pointer">Ver vales</summary>${tabla([{ t: 'Fecha', f: x => esc(x.fecha || '') }, { t: 'Nota', f: x => esc(x.nota || '') }, { t: 'Monto', r: 1, f: x => fmt$(x.monto_usd ?? x.monto ?? 0) }], c.detalle_vales)}</details>` : ''}
+    </div>`);
+    const ok = await modal({ titulo: `Pagar a ${e.nombre} · ${v.desde} → ${v.hasta}`, html, ancho: true,
+      campos: [{ name: 'monto', label: 'Monto que se paga ahora (vacío = el total; menos = abono parcial)', type: 'number', step: '0.01' }, { name: 'nota', label: 'Nota' }],
+      ok: 'Registrar pago', alAceptar: x => POST(`/api/nomina/empleados/${e.id}/pagar`, { ...v, nota: x.nota, monto: x.monto || null }) });
+    if (ok) {
+      toast('Pago de nómina registrado');
+      if (ok.pago_id && await confirmar('Recibo de nómina', '¿Descargar el recibo en PDF?', 'Descargar')) descargar(`/api/nomina/pagos/${ok.pago_id}/recibo`, `recibo_nomina_${e.nombre}.pdf`);
+    }
   } catch (er) { errorUI(er); }
 }
 
@@ -451,8 +598,15 @@ RENDER.auditoria = async c => {
 
 // ---------------------------------------------------------------- CONFIGURACIÓN
 RENDER.config = async c => {
-  const [cfg, fac] = await Promise.all([GET('/api/admin/config'), GET('/api/factura/config')]);
-  c.innerHTML = `<div class="grid2">
+  const [cfg, fac, imp] = await Promise.all([GET('/api/admin/config'), GET('/api/factura/config'), GET('/api/impresion')]);
+  c.innerHTML = `<div class="panel" style="margin-bottom:14px"><h4>🖨 Impresora de tickets (en la PC de la barra)</h4>
+      ${imp.disponible ? '' : `<p style="color:var(--amber);margin-top:0">${esc(imp.motivo)}</p>`}
+      <div class="grid2"><div class="field"><label>Impresora</label><select class="input" id="im-n"${imp.disponible ? '' : ' disabled'}>
+        <option value="">Predeterminada de Windows</option>${[...new Set([...(imp.impresora ? [imp.impresora] : []), ...imp.impresoras])].map(n => `<option ${n === imp.impresora ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
+        <div class="field"><label>&nbsp;</label><label class="row" style="cursor:pointer"><input type="checkbox" id="im-a" ${imp.auto_al_cerrar ? 'checked' : ''}> Imprimir el recibo solo al cerrar cada cuenta</label></div></div>
+      <div class="row"><button class="btn primary" id="im-s">Guardar</button><button class="btn" id="im-p"${imp.disponible ? '' : ' disabled'}>Imprimir prueba</button>
+        <span class="faint" style="font-size:12.5px">Actual: ${esc(imp.impresora || '—')}</span></div></div>
+    <div class="grid2">
     <div class="panel"><h4>General</h4><div id="cf-g"></div><button class="btn primary" id="cf-gs">Guardar</button></div>
     <div class="panel"><h4>Factura</h4><div id="cf-f"></div><button class="btn primary" id="cf-fs">Guardar</button></div></div>
     <div class="panel" style="margin-top:14px"><h4>Cupo semanal de crédito</h4>${tabla([{ t: 'Persona', f: x => `<b>${esc(x.nombre)}</b>` },
@@ -462,13 +616,18 @@ RENDER.config = async c => {
   const g = $('#cf-g'), f = $('#cf-f');
   [{ name: 'billar_tarifa_hora', label: 'Tarifa del billar ($ por hora)', type: 'number', step: '0.5', value: cfg.billar_tarifa_hora },
    { name: 'hora_corte', label: 'Hora de corte del día de negocio', type: 'time', value: cfg.hora_corte },
-   { name: 'inv_pedir_pin', label: 'Pedir PIN de admin en movimientos de inventario', type: 'checkbox', value: cfg.inv_pedir_pin }].forEach(x => g.appendChild(campo(x)));
+   { name: 'inv_pedir_pin', label: 'Pedir PIN de admin en movimientos de inventario', type: 'checkbox', value: cfg.inv_pedir_pin },
+   { name: 'carpeta_respaldo', label: 'Carpeta de respaldo al cerrar el día (en la PC del servidor)', value: cfg.carpeta_respaldo, placeholder: 'C:/RESPALDOCOUNTRYPOOLSISTEMA' }].forEach(x => g.appendChild(campo(x)));
   [{ name: 'alicuota', label: 'IVA %', type: 'number', value: fac.alicuota }, { name: 'igtf_activo', label: 'Cobrar IGTF', type: 'checkbox', value: fac.igtf_activo },
    { name: 'igtf_alicuota', label: 'IGTF %', type: 'number', value: fac.igtf_alicuota }, { name: 'telefono', label: 'Teléfono en la factura', value: fac.telefono },
    { name: 'mostrar_iva_ticket', label: 'Mostrar IVA en el ticket', type: 'checkbox', value: fac.mostrar_iva_ticket }].forEach(x => f.appendChild(campo(x)));
   const leer = (box, names) => Object.fromEntries(names.map(n => { const el = $(`[name="${n}"]`, box); return [n, el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value]; }));
-  $('#cf-gs').onclick = async () => { try { await PUT('/api/admin/config', leer(g, ['billar_tarifa_hora', 'hora_corte', 'inv_pedir_pin'])); toast('Configuración guardada'); } catch (e) { errorUI(e); } };
+  $('#cf-gs').onclick = async () => { try { await PUT('/api/admin/config', leer(g, ['billar_tarifa_hora', 'hora_corte', 'inv_pedir_pin', 'carpeta_respaldo'])); toast('Configuración guardada'); } catch (e) { errorUI(e); } };
   $('#cf-fs').onclick = async () => { try { await PUT('/api/factura/config', leer(f, ['alicuota', 'igtf_activo', 'igtf_alicuota', 'telefono', 'mostrar_iva_ticket'])); toast('Factura guardada'); } catch (e) { errorUI(e); } };
+  $('#im-s').onclick = async () => {
+    try { S.impresion = await PUT('/api/impresion', { impresora: $('#im-n').value, auto_al_cerrar: $('#im-a').checked }); toast('Impresora guardada'); refrescar(); } catch (e) { errorUI(e); }
+  };
+  $('#im-p').onclick = () => imprimirTicket(['COUNTRY POOL', 'PRUEBA DE IMPRESION', '-'.repeat(32), 'Si lees esto completo, la', 'impresora de tickets esta bien.', '-'.repeat(32), new Date().toLocaleString('es-VE')].join('\n'));
   $$('[data-cupo]', c).forEach(b => b.onclick = async () => {
     const v = await modal({ titulo: 'Cupo semanal', campos: [{ name: 'cupo_usd', label: 'Cupo en $', type: 'number', step: '1', required: true }], alAceptar: x => PUT(`/api/admin/cupos/${encodeURIComponent(b.dataset.cupo)}`, x) });
     if (v) refrescar();
@@ -487,14 +646,82 @@ RENDER.config = async c => {
 };
 
 // ---------------------------------------------------------------- promos (admin)
+const DIAS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
 async function adminPromos() {
   const todas = await GET('/api/promos?todas=true');
-  const box = h(`<div>${tabla([{ t: 'Promo', f: x => `<b>${esc(x.nombre)}</b><div class="faint" style="font-size:12px">${esc(x.resumen)}</div>` },
+  const box = h(`<div><div class="row" style="margin-bottom:10px"><div class="grow"></div><button class="btn sm" data-rep>📊 Reporte</button><button class="btn primary sm" data-new>＋ Nueva promo</button></div>
+    ${tabla([{ t: 'Promo', f: x => `<b>${esc(x.nombre)}</b><div class="faint" style="font-size:12px">${esc(x.resumen)}</div>` },
     { t: 'Precio', r: 1, f: x => fmt$(x.precio_usd) }, { t: 'Estado', f: x => x.vigente ? '<span class="badge felt">Vigente</span>' : `<span class="badge">${esc(x.motivo_no_vigente || 'No vigente')}</span>` },
-    { t: '', r: 1, f: x => `<button class="btn ghost sm" data-del="${x.id}">🗑</button>` }], todas)}
-    <p class="faint" style="font-size:12.5px">Para crear o editar los grupos de una promo usa el escritorio o la plantilla; aquí puedes ver y quitar.</p></div>`);
+    { t: '', r: 1, f: x => `<button class="btn ghost sm" data-ed="${x.id}">✎</button><button class="btn ghost sm" data-del="${x.id}">🗑</button>` }], todas, 'No hay promociones')}</div>`);
   modal({ titulo: 'Administrar promociones', html: box, ok: false, cancelar: 'Cerrar', ancho: true,
-    alMontar: (body, ctx) => $$('[data-del]', body).forEach(b => b.onclick = async () => {
-      if (!await confirmar('Quitar promoción', 'Deja de estar disponible.', 'Quitar', true)) return;
-      try { await DEL(`/api/admin/promos/${b.dataset.del}`); ctx.cerrar(null); refrescar(); } catch (e) { errorUI(e); } }) });
+    alMontar: (body, ctx) => {
+      $('[data-new]', body).onclick = () => { ctx.cerrar(null); editarPromo(null); };
+      $('[data-rep]', body).onclick = () => { ctx.cerrar(null); reportePromos(); };
+      $$('[data-ed]', body).forEach(b => b.onclick = () => { ctx.cerrar(null); editarPromo(todas.find(x => x.id === Number(b.dataset.ed))); });
+      $$('[data-del]', body).forEach(b => b.onclick = async () => {
+        if (!await confirmar('Quitar promoción', 'Deja de estar disponible.', 'Quitar', true)) return;
+        try { await DEL(`/api/admin/promos/${b.dataset.del}`); ctx.cerrar(null); toast('Promoción quitada'); refrescar(); } catch (e) { errorUI(e); } });
+    } });
+}
+async function reportePromos() {
+  try {
+    const r = await GET(`/api/admin/promos/reporte?desde=${primeroDeMes()}&hasta=${hoyISO()}`);
+    const filas = Array.isArray(r) ? r : (r.filas || r.promos || []);
+    modal({ titulo: 'Promociones vendidas este mes', ok: false, cancelar: 'Cerrar', ancho: true,
+      html: tabla([{ t: 'Promo', f: x => esc(x.nombre || x.promo || '') }, { t: 'Vendidas', r: 1, f: x => fmtNum(x.veces ?? x.cantidad ?? x.n ?? 0) },
+        { t: 'Total', r: 1, f: x => `<span class="money">${fmt$(x.ingresos ?? x.total ?? 0)}</span>` }], filas, 'Sin ventas de promos en el mes') });
+  } catch (e) { errorUI(e); }
+}
+async function editarPromo(p) {
+  const elegibles = await GET('/api/admin/promos/elegibles');
+  const prods = (Array.isArray(elegibles) ? elegibles : elegibles.productos || []).map(x => ({ id: x.id, nombre: x.name || x.nombre, cat: x.category || x.categoria || '' }));
+  const opcionesHtml = prods.map(x => `<option value="${x.id}">${esc(x.nombre)}${x.cat ? ' · ' + esc(x.cat) : ''}</option>`).join('');
+  const grupos = p ? p.grupos.map(g => ({ etiqueta: g.etiqueta, opciones: g.opciones.map(o => ({ product_id: o.product_id, cantidad: o.cantidad })) }))
+    : [{ etiqueta: '', opciones: [{ product_id: prods[0]?.id, cantidad: 1 }] }];
+  const dias = new Set(p ? p.dias_lista : []);
+  const box = h(`<div>
+    <div class="grid2"><div class="field"><label>Nombre</label><input class="input" data-f="nombre" value="${esc(p?.nombre || '')}"></div>
+      <div class="field"><label>Precio $</label><input class="input" type="number" step="0.01" data-f="precio" value="${p?.precio_usd ?? ''}"></div></div>
+    <div class="grid2"><div class="field"><label>Minutos de billar incluidos (0 = sin billar)</label><input class="input" type="number" step="30" data-f="minutos" value="${p?.minutos ?? 0}"></div>
+      <div class="field"><label>Descripción</label><input class="input" data-f="descripcion" value="${esc(p?.descripcion || '')}"></div></div>
+    <div class="field"><label>Días (ninguno marcado = todos los días)</label><div class="chips" data-dias>${DIAS.map((d, i) => `<button type="button" class="chip ${dias.has(i) ? 'on' : ''}" data-d="${i}">${d}</button>`).join('')}</div></div>
+    <div class="grid2"><div class="field"><label>Desde (opcional)</label><input class="input" type="date" data-f="desde" value="${esc(p?.desde || '')}"></div>
+      <div class="field"><label>Hasta (opcional)</label><input class="input" type="date" data-f="hasta" value="${esc(p?.hasta || '')}"></div></div>
+    <label class="row" style="margin-bottom:12px;cursor:pointer"><input type="checkbox" data-f="activa" ${!p || p.activa ? 'checked' : ''}> Activa</label>
+    <div class="field"><label>Qué incluye · cada grupo con varias opciones es "elige uno"</label></div><div data-g></div>
+    <button type="button" class="btn sm" data-addg>＋ Agregar grupo</button></div>`);
+  $$('[data-d]', box).forEach(b => b.onclick = () => { const i = Number(b.dataset.d); dias.has(i) ? dias.delete(i) : dias.add(i); b.classList.toggle('on'); });
+  const pintar = () => {
+    $('[data-g]', box).innerHTML = grupos.map((g, gi) => `<div class="panel" style="padding:10px;margin-bottom:8px">
+      <div class="row" style="margin-bottom:6px"><input class="input grow" placeholder="Nombre del grupo (ej. Cerveza)" value="${esc(g.etiqueta)}" data-ge="${gi}">
+        <button type="button" class="btn ghost sm" data-gx="${gi}">Quitar grupo</button></div>
+      ${g.opciones.map((o, oi) => `<div class="payline" style="margin-bottom:4px"><select class="input grow" data-op="${gi}:${oi}">${opcionesHtml}</select>
+        <input class="input" type="number" step="0.5" min="0" value="${o.cantidad}" data-oq="${gi}:${oi}" style="width:80px"><button type="button" class="btn ghost sm" data-ox="${gi}:${oi}">✕</button></div>`).join('')}
+      <button type="button" class="btn ghost sm" data-addo="${gi}">＋ opción</button></div>`).join('');
+    const par = v => v.split(':').map(Number);
+    $$('[data-ge]', box).forEach(i => i.oninput = () => { grupos[i.dataset.ge].etiqueta = i.value; });
+    $$('[data-gx]', box).forEach(b => b.onclick = () => { grupos.splice(Number(b.dataset.gx), 1); pintar(); });
+    $$('[data-op]', box).forEach(sel => { const [g, o] = par(sel.dataset.op); sel.value = grupos[g].opciones[o].product_id; sel.onchange = () => { grupos[g].opciones[o].product_id = Number(sel.value); }; });
+    $$('[data-oq]', box).forEach(i => { const [g, o] = par(i.dataset.oq); i.oninput = () => { grupos[g].opciones[o].cantidad = Number(i.value || 0); }; });
+    $$('[data-ox]', box).forEach(b => b.onclick = () => { const [g, o] = par(b.dataset.ox); grupos[g].opciones.splice(o, 1); pintar(); });
+    $$('[data-addo]', box).forEach(b => b.onclick = () => {
+      const g = grupos[Number(b.dataset.addo)];
+      const libre = prods.find(x => !g.opciones.some(o => o.product_id === x.id));   // no repetir producto en el grupo
+      g.opciones.push({ product_id: (libre || prods[0])?.id, cantidad: 1 }); pintar();
+    });
+  };
+  $('[data-addg]', box).onclick = () => { grupos.push({ etiqueta: '', opciones: [{ product_id: prods[0]?.id, cantidad: 1 }] }); pintar(); };
+  pintar();
+  const f = k => $(`[data-f="${k}"]`, box);
+  const v = await modal({ titulo: p ? `Editar ${p.nombre}` : 'Nueva promoción', html: box, ancho: true, ok: 'Guardar promo',
+    alAceptar: () => {
+      const datos = { nombre: f('nombre').value.trim(), precio: Number(f('precio').value), minutos: Number(f('minutos').value || 0), descripcion: f('descripcion').value.trim(),
+        dias: [...dias].sort(), desde: f('desde').value || null, hasta: f('hasta').value || null, activa: f('activa').checked,
+        grupos: grupos.map(g => ({ etiqueta: g.etiqueta.trim(), opciones: g.opciones.filter(o => o.product_id && o.cantidad > 0) })).filter(g => g.opciones.length) };
+      if (!datos.nombre) throw new Error('Falta el nombre');
+      if (!(datos.precio > 0)) throw new Error('Falta el precio');
+      if (!datos.grupos.length && !datos.minutos) throw new Error('La promo tiene que incluir algún producto o minutos de billar');
+      return p ? PUT(`/api/admin/promos/${p.id}`, datos) : POST('/api/admin/promos', datos);
+    } });
+  if (v) { toast('Promoción guardada'); refrescar(); }
 }

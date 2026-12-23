@@ -2186,6 +2186,7 @@ class ConfigRequest(BaseModel):
     billar_tarifa_hora: Optional[float] = None
     hora_corte: Optional[str] = None        # HH:MM
     inv_pedir_pin: Optional[bool] = None
+    carpeta_respaldo: Optional[str] = None   # donde se copia la base al cerrar el dia (vacio = no respaldar)
 
 
 @app.put("/api/admin/config")
@@ -2204,6 +2205,8 @@ async def guardar_config(req: ConfigRequest, u: dict = Depends(solo_admin)):
                 raise HTTPException(status_code=400, detail=str(e))
         if req.inv_pedir_pin is not None:
             _set_setting(conn, _SETTING_PIN_INV, "1" if req.inv_pedir_pin else "0")
+        if req.carpeta_respaldo is not None:
+            _set_setting(conn, "carpeta_respaldo", req.carpeta_respaldo.strip())
     await manager.broadcast("billar_actualizado", {})
     return config(u)
 
@@ -2287,6 +2290,52 @@ async def conteo_desde_plantilla(archivo: UploadFile = File(...), aplicar: bool 
             raise HTTPException(status_code=409, detail=str(e))
     await manager.broadcast("inventario_cambio", {})
     return _json(r)
+
+
+# ---------------------------------------------------------------------------
+# Impresion directa en la termica de la PC del servidor (mismo metodo GDI del escritorio)
+# ---------------------------------------------------------------------------
+import impresion_datos
+
+
+@app.get("/api/impresion")
+def estado_impresion(u: dict = Depends(usuario_de)):
+    ok, motivo = impresion_datos.disponible()
+    with get_conn() as conn:
+        return {"disponible": ok, "motivo": motivo, "impresora": impresion_datos.impresora_configurada(conn),
+                "impresoras": impresion_datos.impresoras(), "auto_al_cerrar": impresion_datos.auto_al_cerrar(conn)}
+
+
+class ImprimirRequest(BaseModel):
+    texto: str
+
+
+@app.post("/api/imprimir")
+def imprimir_ticket(req: ImprimirRequest, u: dict = Depends(usuario_de)):
+    if not req.texto.strip():
+        raise HTTPException(status_code=400, detail="No hay nada que imprimir")
+    with get_conn() as conn:
+        try:
+            nombre = impresion_datos.imprimir(conn, req.texto)
+        except impresion_datos.ImpresionError as e:
+            raise HTTPException(status_code=503, detail=str(e))
+    return {"ok": True, "impresora": nombre}
+
+
+class ConfigImpresionRequest(BaseModel):
+    impresora: Optional[str] = None       # vacio = la predeterminada de Windows
+    auto_al_cerrar: Optional[bool] = None
+
+
+@app.put("/api/impresion")
+def guardar_impresion(req: ConfigImpresionRequest, u: dict = Depends(solo_admin)):
+    with get_conn() as conn:
+        if req.impresora is not None:
+            _set_setting(conn, impresion_datos.SETTING_IMPRESORA, req.impresora.strip())
+        if req.auto_al_cerrar is not None:
+            _set_setting(conn, impresion_datos.SETTING_AUTO, "1" if req.auto_al_cerrar else "0")
+        conn.commit()
+    return estado_impresion(u)
 
 
 @app.get("/api/catalogo-mesas")

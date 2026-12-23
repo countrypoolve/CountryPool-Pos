@@ -35,7 +35,7 @@ function h(html) { const t = document.createElement('template'); t.innerHTML = h
 // ---------------------------------------------------------------- API
 class ApiError extends Error {
   constructor(status, detail) {
-    super(typeof detail === 'string' ? detail : (detail && detail.mensaje) || 'Error');
+    super(typeof detail === 'string' ? detail : (detail && (detail.mensaje || (Array.isArray(detail) ? detail.map(x => x.msg).join('; ') : detail.codigo))) || 'Error');
     this.status = status; this.detail = detail;
   }
   get codigo() { return this.detail && typeof this.detail === 'object' ? this.detail.codigo : null; }
@@ -176,12 +176,33 @@ function campo(c) {
 }
 const confirmar = (titulo, texto, ok = 'Sí, continuar', peligro = false) => modal({ titulo, texto, ok, peligro }).then(v => v !== null);
 const aviso = (titulo, texto) => modal({ titulo, texto, ok: 'Entendido', cancelar: false });
+/** Imprime en la térmica de la barra (por el servidor). Si no se puede, avisa y devuelve false. */
+async function imprimirTicket(texto, silencioso = false) {
+  try {
+    const r = await POST('/api/imprimir', { texto });
+    if (!silencioso) toast(`Enviado a ${r.impresora}`, 'ok', 'Impreso');
+    return true;
+  } catch (e) {
+    toast(e.message, 'err', 'No se pudo imprimir');
+    return false;
+  }
+}
 function verTicket(titulo, texto) {
+  const puede = S.impresion && S.impresion.disponible;
   return modal({
-    titulo, ok: 'Imprimir', cancelar: 'Cerrar', ancho: false,
+    titulo, ok: puede ? '🖨 Imprimir' : 'Imprimir desde el navegador', cancelar: 'Cerrar',
+    texto: puede ? '' : (S.impresion && S.impresion.motivo) || '',
     html: h(`<div class="print-area"><pre class="ticket">${esc(texto)}</pre></div>`),
-    alAceptar: () => { window.print(); return false; },
+    alAceptar: async () => {
+      if (puede) { if (await imprimirTicket(texto)) return true; throw new Error('No se pudo imprimir: revisa la impresora y vuelve a intentar.'); }
+      window.print(); return true;
+    },
   });
+}
+/** Pre-cuenta / recibo: si la barra puede imprimir, sale directo; si no, se muestra en pantalla. */
+async function ticketDirecto(titulo, texto) {
+  if (S.impresion && S.impresion.disponible && await imprimirTicket(texto)) return;
+  return verTicket(titulo, texto);
 }
 
 /** Operación controlada (v12 del escritorio): motivo + PIN de admin si quien la pide no es admin. */
@@ -300,13 +321,14 @@ async function cargarDia() {
   }
 }
 async function abrirDia() {
-  let sugerida = '';
-  try { const t = await GET('/api/tasa-bcv'); if (t.ok) sugerida = t.tasa; } catch { }
+  let sugerida = '', sugeridaEur = '';
+  try { const t = await GET('/api/tasa-bcv'); if (t.ok) { sugerida = t.tasa; sugeridaEur = t.tasa_eur || ''; } } catch { }
   const v = await modal({
     titulo: `Abrir el día ${S.dia.fecha_negocio}`, texto: sugerida ? 'Tasa BCV consultada en línea (puedes corregirla).' : 'No se pudo consultar la tasa en línea: escríbela.',
-    campos: [{ name: 'tasa', label: 'Tasa BCV (Bs por $)', type: 'number', step: '0.0001', value: sugerida, required: true }],
+    campos: [{ name: 'tasa', label: 'Tasa BCV (Bs por $)', type: 'number', step: '0.0001', value: sugerida, required: true },
+             { name: 'tasa_eur', label: 'Tasa euro (Bs por €) — opcional', type: 'number', step: '0.0001', value: sugeridaEur }],
     ok: 'Abrir día', validar: x => x.tasa > 0 ? null : 'La tasa debe ser mayor que cero',
-    alAceptar: x => POST('/api/dia/abrir', { tasa: x.tasa }),
+    alAceptar: x => POST('/api/dia/abrir', { tasa: x.tasa, tasa_eur: x.tasa_eur || null }),
   });
   if (v) { toast('Día abierto'); await cargarDia(); refrescar(); }
 }
@@ -339,8 +361,9 @@ function conectarWS() {
 
 // ---------------------------------------------------------------- sesión
 async function cargarCatalogos() {
-  const [p, m, u] = await Promise.all([GET('/api/productos'), GET('/api/metodos-pago'), GET('/api/usuarios')]);
-  S.productos = p; S.metodos = m; S.usuarios = u;
+  const [p, m, u, imp] = await Promise.all([GET('/api/productos'), GET('/api/metodos-pago'), GET('/api/usuarios'),
+    GET('/api/impresion').catch(() => ({ disponible: false, motivo: 'Servidor sin impresión' }))]);
+  S.productos = p; S.metodos = m; S.usuarios = u; S.impresion = imp;
 }
 async function entrar(usuario) {
   S.usuario = usuario;
