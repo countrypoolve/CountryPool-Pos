@@ -21,6 +21,10 @@ import v13_cobro
 import v4_propinas
 import v9_referencias
 import control_ops
+import movimientos_datos
+import cupo_datos
+import auditoria_conteo_datos
+import v4_promos
 
 # --- igual que app.py (V12 / V17 / V13 = True en RELEASE) -------------------------------------------------------------
 v12_ajustes.activar_stock_licores()                           # los licores llevan stock; el descorche sigue sin stock
@@ -32,6 +36,7 @@ v12_tasa.instalar()                                           # cada pago guarda
 v13_cobro.ACTIVO = True
 v13_cobro.activar()                                           # va DESPUES de v12_tasa.instalar(), como en app.py
 v4_propinas.instalar_cierre()                                 # sobrante explicado = declarado al cerrar el dia
+v4_promos.instalar_cancelacion()                              # cancelar una cuenta devuelve el stock de sus promos
 
 
 def ensure_tablas(conn: sqlite3.Connection) -> None:
@@ -45,3 +50,6 @@ def ensure_tablas(conn: sqlite3.Connection) -> None:
     v4_propinas.ensure_schema(conn)
     v13_cobro.ensure(conn)
     v9_referencias.ensure(conn)
+    movimientos_datos.ensure(conn)
+    auditoria_conteo_datos.ensure(conn)
+    v4_promos.ensure_schema(conn)   # igual que PromocionesTab al iniciar (migrar_legadas solo corre una vez)

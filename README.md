@@ -166,3 +166,54 @@ py -3.12 -m uvicorn main:app --host 0.0.0.0 --port 8000
 credito / por cobrar, reabrir cuenta pagada y anular pago (con control),
 reportes, inventario/almacen, nomina, promociones. El diseno visual va al
 final.
+
+## Fase 2 (cierre): cobro completo
+
+- **Tarjeta de credito (Bs)** con la comision del 5% sobre el consumo
+  (no sobre el servicio), igual que v13 del escritorio. Los pagos se
+  registran con la misma funcion del escritorio (`server/cobro_datos.py`,
+  copia de las funciones puras de `v4_cobro.py`): comision, tasa propia y
+  referencia de pago movil / punto / Zelle / tarjeta.
+- **Monto sugerido por metodo** (la "calculadora" del cobro).
+- **Anular pago** y **reabrir cuenta pagada**: motivo + PIN de admin +
+  Auditoria; al reabrir se anulan los pagos (quedan en el historial) y las
+  propinas de la cuenta, y si el dia estaba cerrado se reabre.
+- **Cuentas a credito**: con responsable y el **cupo semanal** del
+  escritorio (`server/cupo_datos.py`); si se pasa, PIN de admin y queda
+  anotado el exceso. No bloquean el cierre del dia. **Cuentas por cobrar**
+  agrupadas por cliente y cobro posterior a la tasa de hoy.
+- **Mover cuenta** (con las reglas del cronometro: billar->billar se lleva el
+  cronometro; billar->mesa lo detiene y cobra el tiempo), **unir** y
+  **dividir** cuentas. Cada traslado queda en el registro de movimientos.
+
+## Fase 3: migracion completa del servidor (todas las pestanas del escritorio)
+
+Ya estan en el servidor todas las funciones del escritorio RELEASE, reusando
+sus capas de datos (copias sin pantallas: `*_datos.py`):
+
+| Escritorio | Web (`/api/...`) | Quien |
+|---|---|---|
+| Sesion por PIN | `login`, token en cada llamada y en el WebSocket | todos |
+| Punto de venta, Control de mesas (abierto y **bloque**), Cuentas del dia | `mesas`, `billar`, `cuentas` | todos (el mesero solo sus cuentas) |
+| Cobro, credito, por cobrar, factura, pre-cuenta, recibo | `mesas/{id}/...`, `cuentas-por-cobrar`, `factura` | todos |
+| Promociones | `promos` (aplicar) / `admin/promos` | todos / ADMIN |
+| Inventario (compras, despachos, ajustes, conteo, deshacer, reportes, plantilla) | `inventario` | ADMIN y CAJERO |
+| Propinas (por mesero y fondo 10%) | `propinas` | ver: ADMIN y CAJERO; pagar: ADMIN |
+| Cierre del dia, Cuentas por pagar, Productos/precios/recetas, Usuarios, Nomina, Reportes, Consolidado, Dashboard, Diarios, Valoracion, Reporte general, Auditoria, Configuracion | `dia/{id}/cerrar`, `gastos`, `admin/...`, `nomina`, `reportes`, `valoracion`, `auditoria` | ADMIN |
+
+Reglas del escritorio respetadas: inventario via `models.update_open_order`,
+operaciones delicadas con motivo + PIN de admin + Auditoria, cupo semanal de
+credito, sobrante con motivo, servicio 10% como fondo aparte, comision de
+tarjeta, tasa propia por pago, mesero solo sus cuentas, nunca mezclar un
+cliente nuevo de billar con la cuenta sin pagar del anterior.
+
+**No se porto (no aplica a la web):** el modo REMOTO del escritorio
+(`v16_remoto`), porque la web ya es acceso remoto en vivo.
+
+**Pendiente:** el diseno nuevo de la pantalla. Hoy `web/index.html` cubre la
+operacion diaria; las pantallas de administracion (gastos, nomina, reportes,
+inventario, productos...) ya funcionan en el servidor pero todavia no tienen
+pantalla web.
+
+**IMPORTANTE:** nunca subir archivos `.db` al repositorio (traen los datos del
+negocio y los PIN). El `.gitignore` incluido ya los excluye.

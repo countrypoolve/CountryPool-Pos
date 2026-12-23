@@ -60,6 +60,11 @@
   <div class="nueva-mesa"><button onclick="abrirMesaNueva()">+ Abrir mesa</button></div>
   <div id="mesas"></div>
 
+  <h2>Cuentas del día <button onclick="cargarCuentasDia()" style="font-size:12px">actualizar</button></h2>
+  <div id="cuentas-dia"></div>
+  <h2>Cuentas por cobrar <button onclick="cargarPorCobrar()" style="font-size:12px">actualizar</button></h2>
+  <div id="por-cobrar"></div>
+
   <h2>Billar con cronometro</h2>
   <div id="billar" class="billar-grid"></div>
 </div>
@@ -67,6 +72,19 @@
 <script>
 const API = location.origin;
 let usuario = null;
+
+// Toda llamada a /api lleva el token de la sesion (el servidor saca el usuario de ahi, no de lo que mande la pagina).
+const _fetchOriginal = window.fetch.bind(window);
+window.fetch = async (url, opts = {}) => {
+  opts.headers = { ...(opts.headers || {}) };
+  if (usuario && usuario.token) opts.headers['Authorization'] = 'Bearer ' + usuario.token;
+  const res = await _fetchOriginal(url, opts);
+  if (res.status === 401 && usuario && !String(url).endsWith('/api/login')) {
+    alert('La sesión venció. Vuelve a entrar con tu PIN.');
+    location.reload();
+  }
+  return res;
+};
 
 async function login() {
   const pin = document.getElementById('pin').value;
@@ -85,6 +103,8 @@ async function login() {
   await cargarProductos();
   await cargarMetodos();
   cargarDia();
+  cargarCuentasDia();
+  cargarPorCobrar();
   cargarMesas();
   cargarBillar();
   conectarWebSocket();
@@ -140,6 +160,11 @@ function renderMesas(data) {
       </div>
       <button class="cobrar" onclick="toggleCobro(${m.id})">💲 Cobrar</button>
       <button onclick="cancelarCuenta(${m.id}, '${(m.mesa||'').replace(/'/g,'')}')" style="font-size:12px">✖ Cancelar cuenta</button>
+      <button onclick="moverCuenta(${m.id})" style="font-size:12px">↔ Mover</button>
+      <button onclick="unirCuentas(${m.id})" style="font-size:12px">⊕ Unir</button>
+      <button onclick="dividirCuenta(${m.id})" style="font-size:12px">✂ Dividir</button>
+      <button onclick="marcarCredito(${m.id}, ${m.es_credito ? 'true' : 'false'})" style="font-size:12px">${m.es_credito ? '↩ Quitar crédito' : '📒 A crédito'}</button>
+      ${m.es_credito ? `<div style="color:#c93;font-size:12px">A crédito · responsable: ${m.responsable_credito || ''}</div>` : ''}
       ${cobroAbiertoPara === m.id ? renderPanelCobro(m.id) : ''}
     </div>
   `).join('');
@@ -243,7 +268,8 @@ function sugerirMonto(orderId) {
   const c = cobroCache[orderId];
   const sel = document.getElementById('metodo-' + orderId);
   const m = metodos.find(x => x.code === sel.value);
-  document.getElementById('monto-' + orderId).value = (m && m.moneda === 'BS' ? c.falta_bs : c.falta_usd).toFixed(2);
+  const sug = c.sugeridos && c.sugeridos[sel.value];
+  document.getElementById('monto-' + orderId).value = (sug != null ? sug : (m && m.moneda === 'BS' ? c.falta_bs : c.falta_usd)).toFixed(2);
   document.getElementById('moneda-' + orderId).textContent = m && m.moneda === 'BS' ? 'Bs' : '$';
 }
 
@@ -266,14 +292,16 @@ function renderPanelCobro(orderId) {
       <div class="fila"><span>Falta</span><span>$${c.falta_usd.toFixed(2)} · Bs ${fmtBs(c.falta_bs)}</span></div>
       ${c.sobra_usd > 0 ? `<div class="fila" style="color:#fc6"><span>Sobra</span><span>$${c.sobra_usd.toFixed(2)}</span></div>` : ''}
       <div class="fila" style="color:#888"><span>Tasa del día</span><span>${fmtBs(c.tasa)} Bs/$</span></div>
-      ${c.pagos.map(p => `<div class="fila" style="color:#888"><span>${p.etiqueta}</span><span>${p.moneda === 'BS' ? 'Bs ' + fmtBs(p.amount) : '$' + p.amount.toFixed(2)}</span></div>`).join('')}
+      ${c.pagos.map(p => `<div class="fila" style="color:#888"><span>${p.etiqueta}${p.comision_bs ? ' (comisión Bs ' + fmtBs(p.comision_bs) + ')' : ''}
+          <button onclick="anularPago(${orderId}, ${p.id})" style="font-size:10px;padding:1px 6px">anular</button></span>
+          <span>${p.moneda === 'BS' ? 'Bs ' + fmtBs(p.amount) : '$' + p.amount.toFixed(2)}</span></div>`).join('')}
       <div class="pago-form">
         <select id="metodo-${orderId}" onchange="sugerirMonto(${orderId})">
           ${metodos.map(m => `<option value="${m.code}">${m.etiqueta}</option>`).join('')}
         </select>
         <span id="moneda-${orderId}" style="align-self:center">${metodos[0] && metodos[0].moneda === 'BS' ? 'Bs' : '$'}</span>
         <input id="monto-${orderId}" type="number" step="0.01"
-               value="${(metodos[0] && metodos[0].moneda === 'BS' ? c.falta_bs : c.falta_usd).toFixed(2)}">
+               value="${(metodos[0] && c.sugeridos ? (c.sugeridos[metodos[0].code] || 0) : c.falta_usd).toFixed(2)}">
         <button onclick="registrarPago(${orderId})">Pagar</button>
       </div>
       <button class="cerrar-btn" onclick="cerrarCuenta(${orderId})" ${c.falta_usd > 0.01 ? 'disabled' : ''}>
@@ -294,9 +322,12 @@ async function cambiarServicio(orderId, pct) {
 async function registrarPago(orderId) {
   const method = document.getElementById('metodo-' + orderId).value;
   const amount = parseFloat(document.getElementById('monto-' + orderId).value || '0');
+  const met = metodos.find(x => x.code === method);
+  let referencia = '';
+  if (met && met.lleva_referencia) referencia = prompt('Referencia del pago (opcional):') || '';
   const res = await fetch(`${API}/api/mesas/${orderId}/pagos`, {
     method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ method, amount })
+    body: JSON.stringify({ method, amount, referencia, usuario: usuario.nombre })
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -438,7 +469,7 @@ async function cargarDia() {
     ? `<div style="color:#c93;font-size:12px;margin-top:6px">Días anteriores sin cerrar: ${viejos.map(d => d.fecha).join(', ')}</div>` : '';
   if (diaActual.abierto) {
     b.innerHTML = `<b>Día ${diaActual.fecha}</b> · Tasa ${diaActual.tasa} Bs/$
-      <button onclick="verCierreDia(${diaActual.id})" style="float:right;font-size:13px">Cerrar día</button>${avisoViejos}`;
+      ${usuario.role === 'ADMIN' ? `<button onclick="verCierreDia(${diaActual.id})" style="float:right;font-size:13px">Cerrar día</button>` : ''}${avisoViejos}`;
   } else if (diaActual.cerrado_hoy) {
     b.innerHTML = `<b>El día ${diaActual.fecha_negocio} ya está cerrado.</b>${avisoViejos}`;
   } else {
@@ -505,9 +536,138 @@ async function cerrarDia(dayId, opciones) {
   cargarDia(); cargarMesas();
 }
 
+// ---------------------------------------------------------------------------
+// Mover / unir / dividir / credito / anular pago / reabrir / por cobrar
+// ---------------------------------------------------------------------------
+async function postJSON(url, body) {
+  const res = await fetch(API + url, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body || {}) });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, data };
+}
+function msgError(d, porDefecto) {
+  if (!d || !d.detail) return porDefecto;
+  return typeof d.detail === 'string' ? d.detail : (d.detail.mensaje || porDefecto);
+}
+
+async function moverCuenta(orderId) {
+  const destino = prompt('¿A qué mesa la mueves? (debe estar libre)');
+  if (!destino) return;
+  const r = await postJSON(`/api/mesas/${orderId}/mover`, { destino, usuario: usuario.nombre });
+  alert(r.ok ? r.data.aviso : msgError(r.data, 'No se pudo mover'));
+  cargarMesas(); cargarBillar();
+}
+
+async function unirCuentas(orderId) {
+  const data = await (await fetch(API + '/api/mesas')).json();
+  const otras = data.mesas.filter(m => m.id !== orderId && !m.es_credito);
+  if (!otras.length) { alert('No hay otras cuentas abiertas (sin contar las de crédito) para unir.'); return; }
+  const lista = otras.map((m, i) => `${i + 1}. ${m.mesa} ${m.cliente || ''} ($${m.total.toFixed(2)})`).join('\n');
+  const resp = prompt(`¿Qué cuentas juntas dentro de esta? Escribe los números separados por coma:\n\n${lista}`);
+  if (!resp) return;
+  const ids = resp.split(',').map(x => otras[parseInt(x.trim(), 10) - 1]).filter(Boolean).map(m => m.id);
+  if (!ids.length || !confirm(`Vas a unir ${ids.length} cuenta(s) dentro de esta. Las demás quedan cerradas (unidas). ¿Confirmar?`)) return;
+  const r = await postJSON(`/api/mesas/${orderId}/unir`, { order_ids: ids });
+  if (!r.ok) alert(msgError(r.data, 'No se pudo unir'));
+  cargarMesas();
+}
+
+async function dividirCuenta(orderId) {
+  const data = await (await fetch(API + '/api/mesas')).json();
+  const m = data.mesas.find(x => x.id === orderId);
+  if (!m || !m.items.length) { alert('La cuenta no tiene productos para dividir.'); return; }
+  const mesa = prompt('Mesa destino de la cuenta nueva (libre):');
+  if (!mesa) return;
+  const cliente = prompt('Cliente de la cuenta nueva (opcional):') || '';
+  const items = [];
+  for (const it of m.items) {
+    const c = parseFloat(prompt(`¿Cuántos de "${it.product_name}" (hay ${it.quantity}) pasan a ${mesa}? (0 = ninguno)`, '0') || '0');
+    if (c > 0) items.push([it.id, c]);
+  }
+  if (!items.length) { alert('No elegiste ningún producto.'); return; }
+  const r = await postJSON(`/api/mesas/${orderId}/dividir`, { particiones: [{ mesa, cliente, items }] });
+  if (!r.ok) alert(msgError(r.data, 'No se pudo dividir'));
+  cargarMesas();
+}
+
+async function marcarCredito(orderId, yaEsCredito) {
+  let body = { es_credito: !yaEsCredito };
+  if (!yaEsCredito) {
+    const resp = prompt('Cuenta a crédito: nombre del trabajador o familiar responsable:');
+    if (!resp) return;
+    body.responsable_credito = resp;
+  }
+  let r = await postJSON(`/api/mesas/${orderId}/credito`, body);
+  if (!r.ok && r.data.detail && r.data.detail.codigo === 'CUPO') {
+    const d = r.data.detail;
+    const pin = prompt(`${d.mensaje}\nCupo $${d.cupo} · consumido $${d.consumido} · esta cuenta $${d.esta_cuenta}\n\nPIN de administrador:`);
+    if (!pin) return;
+    r = await postJSON(`/api/mesas/${orderId}/credito`, { ...body, admin_pin: pin });
+  }
+  if (!r.ok) alert(msgError(r.data, 'No se pudo cambiar'));
+  cargarMesas();
+}
+
+async function anularPago(orderId, paymentId) {
+  if (!confirm('¿Anular este pago? La cuenta vuelve a deber ese monto.')) return;
+  const ctl = await pedirControl('Anular un pago');
+  if (!ctl) return;
+  const r = await postJSON(`/api/mesas/${orderId}/pagos/${paymentId}/anular`, ctl);
+  if (!r.ok) { alert(msgError(r.data, 'No se pudo anular el pago')); return; }
+  cobroCache[orderId] = r.data;
+  cargarMesas();
+}
+
+async function cargarCuentasDia() {
+  const d = await (await fetch(API + '/api/cuentas')).json();
+  const cont = document.getElementById('cuentas-dia');
+  if (!d.cuentas.length) { cont.innerHTML = '<p style="color:#888">Sin cuentas hoy.</p>'; return; }
+  cont.innerHTML = d.cuentas.map(c => `<div class="item-row"><span>#${c.id} ${c.mesa} ${c.cliente || ''} · ${c.status}${c.es_credito ? ' (crédito)' : ''} · $${c.total.toFixed(2)}</span>
+    ${c.status === 'PAGADA' ? `<button onclick="reabrirCuenta(${c.id})" style="background:#335;color:#ccf">reabrir</button>` : ''}</div>`).join('');
+}
+
+async function reabrirCuenta(orderId) {
+  const v = await (await fetch(`${API}/api/cuentas/${orderId}/reabrir`)).json();
+  if (v.detail) { alert(v.detail); return; }
+  let txt = `Reabrir cuenta #${orderId} (${v.mesa}). Total $${v.total_usd.toFixed(2)}.\nSe ANULAN estos pagos (quedan en el historial):\n` +
+    v.pagos.map(p => `- ${p.etiqueta} ${p.amount}`).join('\n');
+  if (v.dia_cerrado) txt += `\n\nOJO: el día ${v.dia_fecha} ya tiene Cierre del Día; habrá que repetirlo.`;
+  if (!confirm(txt + '\n\n¿Continuar?')) return;
+  const ctl = await pedirControl('Reabrir cuenta pagada');
+  if (!ctl) return;
+  const r = await postJSON(`/api/cuentas/${orderId}/reabrir`, ctl);
+  if (!r.ok) { alert(msgError(r.data, 'No se pudo reabrir')); return; }
+  alert(`La cuenta quedó ABIERTA. Se anularon ${r.data.pagos_anulados} pago(s).` + (r.data.dia_reabierto ? `\nEl día ${r.data.dia_fecha} se volvió a abrir: repite el Cierre del Día.` : ''));
+  cargarCuentasDia(); cargarMesas(); cargarDia();
+}
+
+async function cargarPorCobrar() {
+  const d = await (await fetch(API + '/api/cuentas-por-cobrar')).json();
+  const cont = document.getElementById('por-cobrar');
+  cont.innerHTML = `<div class="total">Saldo total: $${d.saldo_usd.toFixed(2)} (${d.n_pendientes} cuentas)</div>` +
+    d.clientes.filter(g => g.n_pendientes).map(g => `<div class="mesa"><b>${g.cliente}</b> · saldo $${g.saldo_usd.toFixed(2)}
+      ${g.cuentas.filter(c => c.estado === 'PENDIENTE').map(c => `<div class="item-row"><span>#${c.id} ${c.fecha} ${c.mesa || ''} · $${c.saldo_usd.toFixed(2)}</span>
+        <button onclick="cobrarPorCobrar(${c.id})" style="background:#164;color:#dfd">cobrar</button></div>`).join('')}</div>`).join('');
+}
+
+async function cobrarPorCobrar(orderId) {
+  cobroAbiertoPara = orderId;
+  await cargarCobro(orderId);
+  const c = cobroCache[orderId];
+  const lista = metodos.map((m, i) => `${i + 1}. ${m.etiqueta}`).join('\n');
+  const n = parseInt(prompt(`Cuenta #${orderId}: falta $${c.falta_usd.toFixed(2)} (Bs ${c.falta_bs} a tasa de hoy ${c.tasa_cobro}).\nMétodo:\n${lista}`), 10);
+  const m = metodos[n - 1]; if (!m) return;
+  const monto = parseFloat(prompt(`Monto en ${m.moneda === 'BS' ? 'Bs' : '$'}:`, c.sugeridos[m.code]) || '0');
+  if (!(monto > 0)) return;
+  let r = await postJSON(`/api/mesas/${orderId}/pagos`, { method: m.code, amount: monto, usuario: usuario.nombre });
+  if (!r.ok) { alert(msgError(r.data, 'No se pudo registrar el pago')); return; }
+  if (r.data.falta_usd <= 0.01) await cerrarCuenta(orderId, null);
+  cobroAbiertoPara = null;
+  cargarPorCobrar(); cargarMesas();
+}
+
 function conectarWebSocket() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+  const ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(usuario.token)}`);
   const estado = document.getElementById('estado');
   ws.onopen = () => { estado.textContent = 'conectado en tiempo real'; estado.className='ok'; };
   ws.onclose = () => { estado.textContent = 'desconectado - reintentando...'; estado.className='mal'; setTimeout(conectarWebSocket, 2000); };
