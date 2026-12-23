@@ -56,6 +56,7 @@
 
 <div id="app" style="display:none">
   <p>Sesion: <b id="usuario-nombre"></b></p>
+  <div id="barra-dia" class="mesa"></div>
   <div class="nueva-mesa"><button onclick="abrirMesaNueva()">+ Abrir mesa</button></div>
   <div id="mesas"></div>
 
@@ -82,6 +83,8 @@ async function login() {
   document.getElementById('app').style.display = 'block';
   document.getElementById('usuario-nombre').textContent = usuario.nombre + ' (' + usuario.role + ')';
   await cargarProductos();
+  await cargarMetodos();
+  cargarDia();
   cargarMesas();
   cargarBillar();
   conectarWebSocket();
@@ -136,6 +139,7 @@ function renderMesas(data) {
         <button onclick="agregarItem(${m.id})">+ Agregar</button>
       </div>
       <button class="cobrar" onclick="toggleCobro(${m.id})">💲 Cobrar</button>
+      <button onclick="cancelarCuenta(${m.id}, '${(m.mesa||'').replace(/'/g,'')}')" style="font-size:12px">✖ Cancelar cuenta</button>
       ${cobroAbiertoPara === m.id ? renderPanelCobro(m.id) : ''}
     </div>
   `).join('');
@@ -173,14 +177,46 @@ async function agregarItem(orderId) {
   cargarMesas();
 }
 
-async function quitarItem(orderId, itemId) {
-  const res = await fetch(`${API}/api/mesas/${orderId}/items/${itemId}`, { method: 'DELETE' });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    alert(err.detail || 'No se pudo quitar el producto');
-    return;
+// ---- operaciones con control (motivo + PIN de admin si no eres admin), igual que el escritorio RELEASE
+async function pedirControl(titulo) {
+  const motivo = prompt(titulo + "\n\nMotivo (obligatorio):");
+  if (!motivo || !motivo.trim()) return null;
+  let admin_pin = "";
+  if (usuario.role !== "ADMIN") {
+    admin_pin = prompt("Hace falta el PIN de un administrador:") || "";
+    if (!admin_pin) return null;
   }
+  return { user_id: usuario.id, motivo: motivo.trim(), admin_pin };
+}
+
+async function quitarItem(orderId, itemId) {
+  const ctl = await pedirControl("Quitar producto de la cuenta");
+  if (!ctl) return;
+  const res = await fetch(`${API}/api/mesas/${orderId}/items/${itemId}/quitar`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(ctl)
+  });
+  if (!res.ok) { alert(await textoError(res, 'No se pudo quitar el producto')); return; }
   cargarMesas();
+}
+
+async function cancelarCuenta(orderId, mesa) {
+  if (!confirm(`¿Cancelar la cuenta de ${mesa}? No contará como venta y se repone el stock.`)) return;
+  const ctl = await pedirControl("Cancelar cuenta");
+  if (!ctl) return;
+  const res = await fetch(`${API}/api/mesas/${orderId}/cancelar`, {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(ctl)
+  });
+  if (!res.ok) { alert(await textoError(res, 'No se pudo cancelar la cuenta')); return; }
+  if (cobroAbiertoPara === orderId) cobroAbiertoPara = null;
+  cargarMesas();
+}
+
+async function textoError(res, porDefecto) {
+  const err = await res.json().catch(() => ({}));
+  const d = err.detail;
+  if (!d) return porDefecto;
+  if (typeof d === 'string') return d;
+  return d.mensaje || porDefecto;
 }
 
 async function toggleCobro(orderId) {
@@ -198,31 +234,46 @@ async function cargarCobro(orderId) {
   cobroCache[orderId] = await res.json();
 }
 
+let metodos = [];
+async function cargarMetodos() {
+  metodos = await (await fetch(API + '/api/metodos-pago')).json();
+}
+
+function sugerirMonto(orderId) {
+  const c = cobroCache[orderId];
+  const sel = document.getElementById('metodo-' + orderId);
+  const m = metodos.find(x => x.code === sel.value);
+  document.getElementById('monto-' + orderId).value = (m && m.moneda === 'BS' ? c.falta_bs : c.falta_usd).toFixed(2);
+  document.getElementById('moneda-' + orderId).textContent = m && m.moneda === 'BS' ? 'Bs' : '$';
+}
+
 function renderPanelCobro(orderId) {
   const c = cobroCache[orderId];
   if (!c) return '';
+  const fmtBs = n => n.toLocaleString('es-VE', {minimumFractionDigits:2, maximumFractionDigits:2});
   return `
     <div class="cobro-panel">
       <div class="fila"><span>Total consumo</span><span>$${c.total_usd.toFixed(2)}</span></div>
       <div class="fila">
         <span>Servicio
           <input type="number" value="${c.pct_servicio}" style="width:50px;display:inline-block"
-                 onchange="cambiarServicio(${orderId}, this.value)">%
+                 onchange="cambiarServicio(${orderId}, this.value)" ${c.mesero ? '' : 'disabled title="Sin mesero no hay servicio"'}>%
         </span>
         <span>$${c.servicio_usd.toFixed(2)}</span>
       </div>
       <div class="fila grande"><span>Total a cobrar</span><span>$${c.total_con_servicio.toFixed(2)}</span></div>
       <div class="fila"><span>Pagado</span><span>$${c.pagado_usd.toFixed(2)}</span></div>
-      <div class="fila"><span>Falta</span><span>$${c.falta_usd.toFixed(2)}</span></div>
-      ${c.pagos.map(p => `<div class="fila" style="color:#888"><span>${p.method}</span><span>$${p.amount.toFixed(2)}</span></div>`).join('')}
+      <div class="fila"><span>Falta</span><span>$${c.falta_usd.toFixed(2)} · Bs ${fmtBs(c.falta_bs)}</span></div>
+      ${c.sobra_usd > 0 ? `<div class="fila" style="color:#fc6"><span>Sobra</span><span>$${c.sobra_usd.toFixed(2)}</span></div>` : ''}
+      <div class="fila" style="color:#888"><span>Tasa del día</span><span>${fmtBs(c.tasa)} Bs/$</span></div>
+      ${c.pagos.map(p => `<div class="fila" style="color:#888"><span>${p.etiqueta}</span><span>${p.moneda === 'BS' ? 'Bs ' + fmtBs(p.amount) : '$' + p.amount.toFixed(2)}</span></div>`).join('')}
       <div class="pago-form">
-        <select id="metodo-${orderId}">
-          <option value="EFECTIVO">Efectivo</option>
-          <option value="PAGO_MOVIL">Pago movil</option>
-          <option value="TARJETA">Tarjeta</option>
-          <option value="TRANSFERENCIA">Transferencia</option>
+        <select id="metodo-${orderId}" onchange="sugerirMonto(${orderId})">
+          ${metodos.map(m => `<option value="${m.code}">${m.etiqueta}</option>`).join('')}
         </select>
-        <input id="monto-${orderId}" type="number" step="0.01" value="${c.falta_usd.toFixed(2)}">
+        <span id="moneda-${orderId}" style="align-self:center">${metodos[0] && metodos[0].moneda === 'BS' ? 'Bs' : '$'}</span>
+        <input id="monto-${orderId}" type="number" step="0.01"
+               value="${(metodos[0] && metodos[0].moneda === 'BS' ? c.falta_bs : c.falta_usd).toFixed(2)}">
         <button onclick="registrarPago(${orderId})">Pagar</button>
       </div>
       <button class="cerrar-btn" onclick="cerrarCuenta(${orderId})" ${c.falta_usd > 0.01 ? 'disabled' : ''}>
@@ -256,15 +307,24 @@ async function registrarPago(orderId) {
   cargarMesas();
 }
 
-async function cerrarCuenta(orderId) {
-  if (!confirm('¿Cerrar esta cuenta?')) return;
+async function cerrarCuenta(orderId, extra) {
+  if (!extra && !confirm('¿Cerrar esta cuenta?')) return;
   const res = await fetch(`${API}/api/mesas/${orderId}/cerrar`, {
     method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ usuario: usuario.nombre })
+    body: JSON.stringify({ usuario: usuario.nombre, ...(extra || {}) })
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    alert(err.detail || 'No se pudo cerrar la cuenta');
+    if (err.detail && err.detail.codigo === 'SOBRANTE') {
+      const opciones = err.detail.motivos.map((m, i) => `${i + 1}. ${m.etiqueta}`).join('\n');
+      const elegido = prompt(`El cliente pagó $${err.detail.sobra_usd.toFixed(2)} de más. ¿Qué es ese sobrante?\n\n${opciones}\n\nEscribe el número:`);
+      const m = err.detail.motivos[parseInt(elegido, 10) - 1];
+      if (!m) return;
+      let sobrante_mesero = '';
+      if (m.code === 'PROPINA') sobrante_mesero = prompt('¿Qué mesero recibe la propina? (vacío = el de la cuenta)') || '';
+      return cerrarCuenta(orderId, { sobrante_motivo: m.code, sobrante_mesero });
+    }
+    alert(typeof err.detail === 'string' ? err.detail : 'No se pudo cerrar la cuenta');
     return;
   }
   cobroAbiertoPara = null;
@@ -365,6 +425,86 @@ function renderBillar() {
 
 setInterval(() => { if (billarMesas.length) renderBillar(); }, 1000);
 
+// ---------------------------------------------------------------------------
+// Dia de negocio: abrir (con tasa BCV) y cerrar (con resumen y diferencia de caja)
+// ---------------------------------------------------------------------------
+let diaActual = null;
+
+async function cargarDia() {
+  diaActual = await (await fetch(API + '/api/dia-actual')).json();
+  const b = document.getElementById('barra-dia');
+  const viejos = diaActual.dias_anteriores_sin_cerrar || [];
+  const avisoViejos = viejos.length
+    ? `<div style="color:#c93;font-size:12px;margin-top:6px">Días anteriores sin cerrar: ${viejos.map(d => d.fecha).join(', ')}</div>` : '';
+  if (diaActual.abierto) {
+    b.innerHTML = `<b>Día ${diaActual.fecha}</b> · Tasa ${diaActual.tasa} Bs/$
+      <button onclick="verCierreDia(${diaActual.id})" style="float:right;font-size:13px">Cerrar día</button>${avisoViejos}`;
+  } else if (diaActual.cerrado_hoy) {
+    b.innerHTML = `<b>El día ${diaActual.fecha_negocio} ya está cerrado.</b>${avisoViejos}`;
+  } else {
+    b.innerHTML = `<b>No hay día abierto (${diaActual.fecha_negocio}).</b>
+      <button onclick="abrirDia()" style="float:right;font-size:13px">Abrir día</button>${avisoViejos}`;
+  }
+}
+
+async function abrirDia() {
+  let sugerida = '';
+  try {
+    const t = await (await fetch(API + '/api/tasa-bcv')).json();
+    if (t.ok) sugerida = t.tasa;
+  } catch (e) {}
+  const tasa = parseFloat(prompt('Tasa BCV del día (Bs por $):', sugerida) || '0');
+  if (!(tasa > 0)) return;
+  const res = await fetch(API + '/api/dia/abrir', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ tasa })
+  });
+  if (!res.ok) { alert(await textoError(res, 'No se pudo abrir el día')); return; }
+  cargarDia(); cargarMesas();
+}
+
+async function verCierreDia(dayId) {
+  const r = await (await fetch(`${API}/api/dia/${dayId}/resumen`)).json();
+  const fmt = n => Number(n).toLocaleString('es-VE', {minimumFractionDigits:2, maximumFractionDigits:2});
+  let txt = `CIERRE DEL DÍA ${r.fecha}\n\n` +
+    `Clientes: ${r.clientes}\nTotal: $${fmt(r.total_usd)} (Bs ${fmt(r.total_bs)})\n` +
+    `Pago móvil: Bs ${fmt(r.pago_movil_bs)}\nPunto de venta: Bs ${fmt(r.punto_venta_bs)}\n` +
+    `Efectivo: Bs ${fmt(r.efectivo_bs)} / $${fmt(r.efectivo_usd)}\nUSDT/Zelle: $${fmt(r.usdt_zelle_usd)}\n` +
+    `Gastos: $${fmt(r.gastos_total)}\nSobrante: $${fmt(r.sobrante_total)} · Faltante: $${fmt(r.faltante_total)}`;
+  const p = r.pendientes;
+  if (p.cuentas.length || p.billares.length) {
+    txt += `\n\nPENDIENTE:\n` + p.cuentas.map(c => `- ${c.mesa} ${c.cliente} ($${fmt(c.total)})`).join('\n') +
+           (p.billares.length ? '\n' + p.billares.map(x => `- ${x.mesa}: cronómetro ${x.estado}`).join('\n') : '');
+    alert(txt + '\n\nCobra o cancela las cuentas (y cobra el tiempo de billar) antes de cerrar el día.');
+    return;
+  }
+  if (!confirm(txt + '\n\n¿Cerrar el día? Ya no se podrán abrir ni cobrar cuentas para esta fecha.')) return;
+  cerrarDia(dayId, {});
+}
+
+async function cerrarDia(dayId, opciones) {
+  const res = await fetch(`${API}/api/dia/${dayId}/cerrar`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ usuario: usuario.nombre, ...opciones })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    if (err.detail && err.detail.codigo === 'DIFERENCIA_CAJA') {
+      const d = err.detail;
+      if (confirm(`${d.mensaje}\n\n¿Registrar ahora el ${d.tipo.toLowerCase()} de $${d.monto.toFixed(2)} como gasto "Diferencia de Caja"?\n(Cancelar = cerrar igual sin declararlo)`)) {
+        return cerrarDia(dayId, { declarar_diferencia: true });
+      }
+      if (confirm(`¿Cerrar SIN registrar el ${d.tipo.toLowerCase()} de $${d.monto.toFixed(2)}? Quedará solo como dato informativo.`)) {
+        return cerrarDia(dayId, { forzar: true });
+      }
+      return;
+    }
+    alert(await Promise.resolve(typeof err.detail === 'string' ? err.detail : 'No se pudo cerrar el día'));
+    return;
+  }
+  alert('El día quedó cerrado correctamente.');
+  cargarDia(); cargarMesas();
+}
+
 function conectarWebSocket() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(`${proto}://${location.host}/ws`);
@@ -379,6 +519,11 @@ function conectarWebSocket() {
     }
     if (msg.event === 'billar_actualizado') {
       cargarBillar();
+      cargarMesas();
+    }
+    if (msg.event === 'dia_abierto' || msg.event === 'dia_cerrado') {
+      cargarDia();
+      cargarMesas();
     }
     if (msg.event === 'cobro_actualizado' || msg.event === 'mesa_cerrada') {
       if (cobroAbiertoPara === msg.data.order_id) {

@@ -113,3 +113,56 @@ credito (hoy el metodo TARJETA se registra como un pago mas, sin el
 calculo de comision que tiene la app de escritorio), propinas/redondeo
 cuando el cliente paga de mas (sobrante), dividir cuenta entre varias
 personas, y reportes/cierre del dia.
+
+## Un solo servidor para todo
+
+Ya no hace falta abrir `web/index.html` por separado: al correr
+`uvicorn main:app`, la pagina principal se sirve directo desde
+`http://<ip-del-servidor>:8000/`. Desde cualquier celular o PC en la
+misma red WiFi, entrando a esa direccion ya se puede usar.
+
+## Requisito: Python 3.12
+
+`server/models.pyc` (la logica de la app de escritorio) esta compilado para
+Python 3.12 y solo carga con esa version. En Windows:
+
+```
+py install 3.12
+cd server
+py -3.12 -m pip install -r requirements.txt
+set COUNTRYPOOL_DB=C:\ruta\a\copia.db
+py -3.12 -m uvicorn main:app --host 0.0.0.0 --port 8000
+```
+
+## Fase 2: dia de negocio, inventario, controles y pagos reales
+
+- **Mismas reglas que el escritorio RELEASE** (`server/runtime_release.py`):
+  al arrancar, el servidor activa lo mismo que activa la app de escritorio
+  (tasa propia por pago, metodo tarjeta de credito y su comision en el
+  cierre, sobrante explicado como declarado al cerrar el dia, stock de
+  licores). Sin esto, la web calcularia distinto que el escritorio.
+- **Inventario**: agregar/quitar productos pasa SIEMPRE por
+  `models.create_open_order` / `models.update_open_order` (las mismas del
+  escritorio): descuenta y repone stock (tobos contra la unidad incluidos) y
+  rechaza si no hay existencia. Cancelar una cuenta repone el stock.
+- **Operaciones controladas** (igual que v12_control en RELEASE): quitar
+  productos y cancelar cuenta piden motivo y, si no eres administrador, el
+  PIN de un administrador; quedan en `auditoria_operaciones` (la pestana
+  Auditoria del escritorio las muestra).
+- **Pagos reales**: solo los metodos del escritorio (`PAGO_MOVIL_BS`,
+  `PUNTO_VENTA_BS`, `EFECTIVO_BS`, `EFECTIVO_USD`, `USDT_ZELLE_USD`). Los de
+  Bs se registran en bolivares y se convierten con la tasa del dia.
+  Tarjeta de credito queda fuera hasta portar su comision.
+- **Sobrante**: si el cliente paga de mas, hay que decir que es (Propina,
+  Redondeo, Vuelto, Otro) antes de cerrar la cuenta, como en RELEASE.
+- **Dia de negocio**: abrir el dia (con tasa BCV sugerida en linea) y
+  cerrarlo con el mismo resumen y la misma validacion de diferencia de caja
+  del escritorio. La web siempre trabaja sobre la fecha de negocio de HOY
+  (hora de corte), no sobre dias viejos sin cerrar.
+- **Billar**: el cargo del tiempo se actualiza en la cuenta mientras corre, y
+  no se puede cerrar la cuenta con el cronometro activo.
+
+**Pendiente:** tarjeta de credito con comision, dividir cuenta, cuentas a
+credito / por cobrar, reabrir cuenta pagada y anular pago (con control),
+reportes, inventario/almacen, nomina, promociones. El diseno visual va al
+final.
