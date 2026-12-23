@@ -32,6 +32,8 @@ from pydantic import BaseModel
 
 try:
     import models  # reutiliza el modulo ya probado de la app de escritorio (models.pyc)
+    import v13_cobro    # servicio 10%: pct_de_cuenta / base_servicio / fijar_pct
+    import v4_propinas  # registra el servicio 10% como fondo aparte, trazado al mesero
     DEFAULT_DB_PATH = models.DB_PATH
 except Exception:
     DEFAULT_DB_PATH = None
@@ -49,6 +51,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.on_event("startup")
+def _startup():
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        v4_propinas.ensure_schema(conn)
+    finally:
+        conn.close()
 
 
 @contextmanager
@@ -237,7 +248,9 @@ async def agregar_item(order_id: int, req: AgregarItemRequest):
         producto = conn.execute("SELECT * FROM products WHERE id = ? AND active = 1", (req.product_id,)).fetchone()
         if not producto:
             raise HTTPException(status_code=404, detail="Producto no encontrado")
-        precio_unitario = 0.0  # Fase 1: precio de venta se conecta en Fase 2 (reusa logica de v4_cobro)
+        dia = _dia_abierto(conn)
+        as_of = dia["the_date"] if dia else None
+        precio_unitario = models.get_current_price(conn, req.product_id, as_of)
         conn.execute(
             "INSERT INTO order_items (order_id, product_id, quantity, unit_price) VALUES (?, ?, ?, ?)",
             (order_id, req.product_id, req.quantity, precio_unitario),
@@ -245,6 +258,130 @@ async def agregar_item(order_id: int, req: AgregarItemRequest):
         orden_actualizada = _serializar_orden(conn, conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone())
     await manager.broadcast("mesa_actualizada", orden_actualizada)
     return orden_actualizada
+
+
+@app.delete("/api/mesas/{order_id}/items/{item_id}")
+async def quitar_item(order_id: int, item_id: int):
+    with get_conn() as conn:
+        orden = conn.execute("SELECT * FROM orders WHERE id = ? AND status='ABIERTA'", (order_id,)).fetchone()
+        if not orden:
+            raise HTTPException(status_code=404, detail="Cuenta no encontrada o ya cerrada")
+        item = conn.execute("SELECT id FROM order_items WHERE id = ? AND order_id = ?", (item_id, order_id)).fetchone()
+        if not item:
+            raise HTTPException(status_code=404, detail="Ese renglon no existe en esta cuenta")
+        conn.execute("DELETE FROM order_items WHERE id = ?", (item_id,))
+        orden_actualizada = _serializar_orden(conn, conn.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone())
+    await manager.broadcast("mesa_actualizada", orden_actualizada)
+    return orden_actualizada
+
+
+# ---------------------------------------------------------------------------
+# Cobro: servicio 10%, pagos, cierre de cuenta
+# ---------------------------------------------------------------------------
+# Reutiliza la misma logica ya probada de la app de escritorio:
+# v13_cobro.pct_de_cuenta / base_servicio (que mesa paga servicio y cuanto),
+# v4_propinas.registrar (deja el 10% como "SERVICIO" aparte, trazado al mesero,
+# tal como se definio con el negocio: el billar SI paga servicio igual que el
+# resto), models.add_payment / models.cerrar_cuenta.
+TOLERANCIA = 0.01
+
+
+def _detalle_cobro(conn, order_id: int, orden_row) -> dict:
+    total_usd = sum(r["quantity"] * r["unit_price"] for r in conn.execute(
+        "SELECT quantity, unit_price FROM order_items WHERE order_id = ?", (order_id,)))
+    mesero = (orden_row["mesero"] or "").strip()
+    pct = v13_cobro.pct_de_cuenta(conn, order_id) if mesero else 0
+    base = v13_cobro.base_servicio(conn, order_id, total_usd)
+    servicio_usd = round(base * pct / 100.0, 2) if pct else 0.0
+    total_con_servicio = round(total_usd + servicio_usd, 2)
+    pagado = sum(r["amount"] for r in conn.execute(
+        "SELECT amount FROM payments WHERE order_id = ?", (order_id,)))
+    return {
+        "order_id": order_id, "mesero": mesero, "pct_servicio": pct,
+        "total_usd": round(total_usd, 2), "servicio_usd": servicio_usd,
+        "total_con_servicio": total_con_servicio, "pagado_usd": round(pagado, 2),
+        "falta_usd": round(max(0.0, total_con_servicio - pagado), 2),
+        "pagos": [dict(r) for r in conn.execute(
+            "SELECT id, method, amount, created_at FROM payments WHERE order_id = ?", (order_id,))],
+    }
+
+
+@app.get("/api/mesas/{order_id}/cobro")
+def ver_cobro(order_id: int):
+    with get_conn() as conn:
+        orden = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if not orden:
+            raise HTTPException(status_code=404, detail="Cuenta no encontrada")
+        return _detalle_cobro(conn, order_id, orden)
+
+
+class ServicioRequest(BaseModel):
+    pct: float
+    usuario: str = ""
+
+
+@app.post("/api/mesas/{order_id}/servicio")
+async def fijar_servicio(order_id: int, req: ServicioRequest):
+    with get_conn() as conn:
+        orden = conn.execute("SELECT * FROM orders WHERE id = ? AND status='ABIERTA'", (order_id,)).fetchone()
+        if not orden:
+            raise HTTPException(status_code=404, detail="Cuenta no encontrada o ya cerrada")
+        v13_cobro.fijar_pct(conn, order_id, req.pct, req.usuario)
+        detalle = _detalle_cobro(conn, order_id, orden)
+    await manager.broadcast("cobro_actualizado", detalle)
+    return detalle
+
+
+class PagoRequest(BaseModel):
+    method: str
+    amount: float
+
+
+@app.post("/api/mesas/{order_id}/pagos")
+async def registrar_pago(order_id: int, req: PagoRequest):
+    with get_conn() as conn:
+        orden = conn.execute("SELECT * FROM orders WHERE id = ? AND status='ABIERTA'", (order_id,)).fetchone()
+        if not orden:
+            raise HTTPException(status_code=404, detail="Cuenta no encontrada o ya cerrada")
+        if req.amount <= 0:
+            raise HTTPException(status_code=400, detail="El monto del pago debe ser mayor que cero")
+        models.add_payment(conn, order_id, req.method, req.amount)
+        detalle = _detalle_cobro(conn, order_id, orden)
+    await manager.broadcast("cobro_actualizado", detalle)
+    return detalle
+
+
+class CerrarCuentaRequest(BaseModel):
+    usuario: str = ""
+
+
+@app.post("/api/mesas/{order_id}/cerrar")
+async def cerrar_cuenta(order_id: int, req: CerrarCuentaRequest):
+    with get_conn() as conn:
+        orden = conn.execute("SELECT * FROM orders WHERE id = ? AND status='ABIERTA'", (order_id,)).fetchone()
+        if not orden:
+            raise HTTPException(status_code=404, detail="Cuenta no encontrada o ya cerrada")
+        detalle = _detalle_cobro(conn, order_id, orden)
+        if detalle["falta_usd"] > TOLERANCIA:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Faltan {detalle['falta_usd']:.2f} por pagar antes de cerrar la cuenta",
+            )
+        dia = _dia_abierto(conn)
+        try:
+            models.cerrar_cuenta(conn, order_id)
+        except (models.EstadoInvalidoError, models.DiaCerradoError) as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        if detalle["servicio_usd"] > TOLERANCIA and detalle["mesero"]:
+            v4_propinas.registrar(
+                conn, order_id, v4_propinas.SERVICIO, detalle["servicio_usd"], v4_propinas.USD,
+                dia["exchange_rate"] if dia else 0.0, detalle["mesero"], usuario=req.usuario,
+                nota=f"Servicio {detalle['pct_servicio']:g}% al cobrar",
+            )
+        conn.commit()
+        resultado = {**detalle, "cerrada": True}
+    await manager.broadcast("mesa_cerrada", resultado)
+    return resultado
 
 
 @app.get("/api/salud")

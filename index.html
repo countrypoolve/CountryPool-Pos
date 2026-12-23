@@ -28,6 +28,20 @@
   .cronometro { font-size:22px; font-weight:bold; margin:6px 0; }
   .billar-card button { font-size:13px; padding:6px 10px; margin-right:4px; margin-top:6px; }
   .billar-card input { margin-top:6px; font-size:13px; padding:5px; }
+  .item-row { display:flex; justify-content:space-between; font-size:13px; padding:2px 0; border-bottom:1px dotted #2a2a2a; }
+  .item-row button { padding:1px 7px; font-size:11px; margin-left:8px; background:#522; color:#fcc; border:none; border-radius:4px; }
+  .fila-agregar { display:flex; gap:6px; margin-top:8px; }
+  .fila-agregar select { flex:2; padding:6px; }
+  .fila-agregar input { flex:1; margin-bottom:0; }
+  .fila-agregar button { flex:0 0 auto; }
+  .mesa button.cobrar { background:#164; color:#dfd; border:none; border-radius:4px; }
+  .cobro-panel { background:#151515; border:1px dashed #444; border-radius:6px; padding:10px; margin-top:10px; }
+  .cobro-panel .fila { display:flex; justify-content:space-between; font-size:13px; margin:3px 0; }
+  .cobro-panel .fila.grande { font-weight:bold; color:#fc6; font-size:15px; }
+  .pago-form { display:flex; gap:6px; margin-top:8px; }
+  .pago-form select, .pago-form input { margin-bottom:0; }
+  .cerrar-btn { background:#630; color:#fff; border:none; border-radius:4px; margin-top:8px; width:100%; }
+  .nueva-mesa { margin:10px 0; }
 </style>
 </head>
 <body>
@@ -42,6 +56,7 @@
 
 <div id="app" style="display:none">
   <p>Sesion: <b id="usuario-nombre"></b></p>
+  <div class="nueva-mesa"><button onclick="abrirMesaNueva()">+ Abrir mesa</button></div>
   <div id="mesas"></div>
 
   <h2>Billar con cronometro</h2>
@@ -66,15 +81,34 @@ async function login() {
   document.getElementById('login').style.display = 'none';
   document.getElementById('app').style.display = 'block';
   document.getElementById('usuario-nombre').textContent = usuario.nombre + ' (' + usuario.role + ')';
+  await cargarProductos();
   cargarMesas();
   cargarBillar();
   conectarWebSocket();
+}
+
+let productos = [];          // catalogo, cargado una vez
+let cobroAbiertoPara = null; // order_id cuya tarjeta de cobro esta desplegada
+let cobroCache = {};         // ultimo detalle de cobro por order_id
+
+async function cargarProductos() {
+  const res = await fetch(API + '/api/productos');
+  productos = await res.json();
 }
 
 async function cargarMesas() {
   const res = await fetch(API + '/api/mesas');
   const data = await res.json();
   renderMesas(data);
+}
+
+function opcionesProductos() {
+  const porCategoria = {};
+  productos.forEach(p => { (porCategoria[p.category] = porCategoria[p.category] || []).push(p); });
+  return Object.entries(porCategoria).map(([cat, lista]) => `
+    <optgroup label="${cat}">
+      ${lista.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}
+    </optgroup>`).join('');
 }
 
 function renderMesas(data) {
@@ -89,11 +123,152 @@ function renderMesas(data) {
   }
   cont.innerHTML = data.mesas.map(m => `
     <div class="mesa">
-      <h3>${m.mesa} ${m.cliente ? '- ' + m.cliente : ''}</h3>
-      <div>${m.items.length} item(s)</div>
-      <div class="total">Total: $${m.total.toFixed(2)}</div>
+      <h3>${m.mesa} ${m.cliente ? '- ' + m.cliente : ''} ${m.mesero ? '(mesero: ' + m.mesero + ')' : ''}</h3>
+      ${m.items.map(it => `
+        <div class="item-row">
+          <span>${it.quantity} x ${it.product_name} - $${(it.quantity * it.unit_price).toFixed(2)}</span>
+          <button onclick="quitarItem(${m.id}, ${it.id})">quitar</button>
+        </div>`).join('') || '<div style="color:#888;font-size:13px">Sin productos todavia</div>'}
+      <div class="total">Subtotal: $${m.total.toFixed(2)}</div>
+      <div class="fila-agregar">
+        <select id="prod-${m.id}">${opcionesProductos()}</select>
+        <input id="cant-${m.id}" type="number" value="1" min="0.01" step="0.01">
+        <button onclick="agregarItem(${m.id})">+ Agregar</button>
+      </div>
+      <button class="cobrar" onclick="toggleCobro(${m.id})">💲 Cobrar</button>
+      ${cobroAbiertoPara === m.id ? renderPanelCobro(m.id) : ''}
     </div>
   `).join('');
+}
+
+async function abrirMesaNueva() {
+  const mesa = prompt('Nombre de la mesa (ej. MESA 1, BARRA 2):');
+  if (!mesa) return;
+  const cliente = prompt('Cliente / nota (opcional):') || '';
+  const mesero = prompt('Mesero (para que aplique el servicio 10%):') || '';
+  const res = await fetch(API + '/api/mesas', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ mesa, cliente, mesero, user_id: usuario.id })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.detail || 'No se pudo abrir la mesa');
+    return;
+  }
+  cargarMesas();
+}
+
+async function agregarItem(orderId) {
+  const product_id = parseInt(document.getElementById('prod-' + orderId).value, 10);
+  const quantity = parseFloat(document.getElementById('cant-' + orderId).value || '1');
+  const res = await fetch(`${API}/api/mesas/${orderId}/items`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ product_id, quantity })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.detail || 'No se pudo agregar el producto');
+    return;
+  }
+  cargarMesas();
+}
+
+async function quitarItem(orderId, itemId) {
+  const res = await fetch(`${API}/api/mesas/${orderId}/items/${itemId}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.detail || 'No se pudo quitar el producto');
+    return;
+  }
+  cargarMesas();
+}
+
+async function toggleCobro(orderId) {
+  if (cobroAbiertoPara === orderId) {
+    cobroAbiertoPara = null;
+  } else {
+    cobroAbiertoPara = orderId;
+    await cargarCobro(orderId);
+  }
+  cargarMesas();
+}
+
+async function cargarCobro(orderId) {
+  const res = await fetch(`${API}/api/mesas/${orderId}/cobro`);
+  cobroCache[orderId] = await res.json();
+}
+
+function renderPanelCobro(orderId) {
+  const c = cobroCache[orderId];
+  if (!c) return '';
+  return `
+    <div class="cobro-panel">
+      <div class="fila"><span>Total consumo</span><span>$${c.total_usd.toFixed(2)}</span></div>
+      <div class="fila">
+        <span>Servicio
+          <input type="number" value="${c.pct_servicio}" style="width:50px;display:inline-block"
+                 onchange="cambiarServicio(${orderId}, this.value)">%
+        </span>
+        <span>$${c.servicio_usd.toFixed(2)}</span>
+      </div>
+      <div class="fila grande"><span>Total a cobrar</span><span>$${c.total_con_servicio.toFixed(2)}</span></div>
+      <div class="fila"><span>Pagado</span><span>$${c.pagado_usd.toFixed(2)}</span></div>
+      <div class="fila"><span>Falta</span><span>$${c.falta_usd.toFixed(2)}</span></div>
+      ${c.pagos.map(p => `<div class="fila" style="color:#888"><span>${p.method}</span><span>$${p.amount.toFixed(2)}</span></div>`).join('')}
+      <div class="pago-form">
+        <select id="metodo-${orderId}">
+          <option value="EFECTIVO">Efectivo</option>
+          <option value="PAGO_MOVIL">Pago movil</option>
+          <option value="TARJETA">Tarjeta</option>
+          <option value="TRANSFERENCIA">Transferencia</option>
+        </select>
+        <input id="monto-${orderId}" type="number" step="0.01" value="${c.falta_usd.toFixed(2)}">
+        <button onclick="registrarPago(${orderId})">Pagar</button>
+      </div>
+      <button class="cerrar-btn" onclick="cerrarCuenta(${orderId})" ${c.falta_usd > 0.01 ? 'disabled' : ''}>
+        ✅ Cerrar cuenta
+      </button>
+    </div>`;
+}
+
+async function cambiarServicio(orderId, pct) {
+  const res = await fetch(`${API}/api/mesas/${orderId}/servicio`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ pct: parseFloat(pct), usuario: usuario.nombre })
+  });
+  cobroCache[orderId] = await res.json();
+  cargarMesas();
+}
+
+async function registrarPago(orderId) {
+  const method = document.getElementById('metodo-' + orderId).value;
+  const amount = parseFloat(document.getElementById('monto-' + orderId).value || '0');
+  const res = await fetch(`${API}/api/mesas/${orderId}/pagos`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ method, amount })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.detail || 'No se pudo registrar el pago');
+    return;
+  }
+  cobroCache[orderId] = await res.json();
+  cargarMesas();
+}
+
+async function cerrarCuenta(orderId) {
+  if (!confirm('¿Cerrar esta cuenta?')) return;
+  const res = await fetch(`${API}/api/mesas/${orderId}/cerrar`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ usuario: usuario.nombre })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    alert(err.detail || 'No se pudo cerrar la cuenta');
+    return;
+  }
+  cobroAbiertoPara = null;
+  cargarMesas();
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +379,12 @@ function conectarWebSocket() {
     }
     if (msg.event === 'billar_actualizado') {
       cargarBillar();
+    }
+    if (msg.event === 'cobro_actualizado' || msg.event === 'mesa_cerrada') {
+      if (cobroAbiertoPara === msg.data.order_id) {
+        cobroCache[msg.data.order_id] = msg.data;
+      }
+      cargarMesas();
     }
   };
 }

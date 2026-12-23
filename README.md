@@ -84,3 +84,32 @@ segundo en el navegador, sin golpear el servidor), el monto que llevan
 acumulado, y botones Iniciar / Pausar / Reanudar / Cobrar. Cuando
 cualquier dispositivo hace una accion, los demas lo ven reflejado al
 instante por WebSocket.
+
+## Fase 2 (continuacion): cobro real, servicio 10% y cierre de cuenta
+
+Ya probado de punta a punta contra la base de datos real:
+
+- `POST /api/mesas/{id}/items` ahora usa el precio de venta REAL del
+  producto (`models.get_current_price`, el mismo historial de precios
+  que usa la app de escritorio) en vez del precio en $0 de la Fase 1.
+- `DELETE /api/mesas/{id}/items/{item_id}` - quitar un producto de la cuenta.
+- `GET /api/mesas/{id}/cobro` - total, servicio %, total con servicio,
+  pagos registrados y lo que falta.
+- `POST /api/mesas/{id}/servicio` - cambiar el % de servicio de esa cuenta
+  (10% por defecto, igual que la app de escritorio).
+- `POST /api/mesas/{id}/pagos` - registrar un pago (acepta pagos
+  parciales/divididos entre varios metodos).
+- `POST /api/mesas/{id}/cerrar` - cierra la cuenta (rechaza si falta por
+  pagar) y deja el servicio 10% registrado como fondo aparte trazado al
+  mesero, exactamente igual que hace la app de escritorio
+  (`v4_propinas.registrar` con motivo "SERVICIO 10%").
+
+`web/index.html` ya tiene la pantalla completa: abrir mesa, agregar/quitar
+productos con precio real, panel de cobro con servicio editable, registrar
+pago(s) y cerrar la cuenta - todo sincronizado en vivo entre dispositivos.
+
+**Pendiente para cerrar la Fase 2 del todo:** comision de tarjeta de
+credito (hoy el metodo TARJETA se registra como un pago mas, sin el
+calculo de comision que tiene la app de escritorio), propinas/redondeo
+cuando el cliente paga de mas (sobrante), dividir cuenta entre varias
+personas, y reportes/cierre del dia.
