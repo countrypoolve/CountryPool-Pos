@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CountryPoolPOS Web (Fase 1 - prueba de sincronizacion)</title>
+<style>
+  body { font-family: system-ui, sans-serif; background:#111; color:#eee; margin:0; padding:20px; }
+  h1 { font-size: 18px; color:#9fd; }
+  #login { max-width:300px; }
+  input { padding:8px; font-size:16px; width:100%; margin-bottom:8px; box-sizing:border-box; }
+  button { padding:8px 16px; font-size:16px; cursor:pointer; }
+  .mesa { background:#1c1c1c; border:1px solid #333; border-radius:8px; padding:12px; margin:8px 0; }
+  .mesa h3 { margin:0 0 6px 0; color:#9fd; }
+  .total { font-weight:bold; color:#fc6; }
+  #estado { font-size:12px; color:#888; }
+  .ok { color:#6f6; }
+  .mal { color:#f66; }
+</style>
+</head>
+<body>
+<h1>CountryPoolPOS - Web (prueba de sincronizacion en vivo)</h1>
+<div id="estado">conectando...</div>
+
+<div id="login">
+  <input id="pin" placeholder="PIN" type="password">
+  <button onclick="login()">Entrar</button>
+  <div id="login-error" style="color:#f66"></div>
+</div>
+
+<div id="app" style="display:none">
+  <p>Sesion: <b id="usuario-nombre"></b></p>
+  <div id="mesas"></div>
+</div>
+
+<script>
+const API = location.origin;
+let usuario = null;
+
+async function login() {
+  const pin = document.getElementById('pin').value;
+  const res = await fetch(API + '/api/login', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({pin})
+  });
+  if (!res.ok) {
+    document.getElementById('login-error').textContent = 'PIN invalido';
+    return;
+  }
+  usuario = await res.json();
+  document.getElementById('login').style.display = 'none';
+  document.getElementById('app').style.display = 'block';
+  document.getElementById('usuario-nombre').textContent = usuario.nombre + ' (' + usuario.role + ')';
+  cargarMesas();
+  conectarWebSocket();
+}
+
+async function cargarMesas() {
+  const res = await fetch(API + '/api/mesas');
+  const data = await res.json();
+  renderMesas(data);
+}
+
+function renderMesas(data) {
+  const cont = document.getElementById('mesas');
+  if (!data.dia_abierto) {
+    cont.innerHTML = '<p>No hay un dia de negocio abierto.</p>';
+    return;
+  }
+  if (data.mesas.length === 0) {
+    cont.innerHTML = '<p>No hay cuentas abiertas en este momento.</p>';
+    return;
+  }
+  cont.innerHTML = data.mesas.map(m => `
+    <div class="mesa">
+      <h3>${m.mesa} ${m.cliente ? '- ' + m.cliente : ''}</h3>
+      <div>${m.items.length} item(s)</div>
+      <div class="total">Total: $${m.total.toFixed(2)}</div>
+    </div>
+  `).join('');
+}
+
+function conectarWebSocket() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+  const estado = document.getElementById('estado');
+  ws.onopen = () => { estado.textContent = 'conectado en tiempo real'; estado.className='ok'; };
+  ws.onclose = () => { estado.textContent = 'desconectado - reintentando...'; estado.className='mal'; setTimeout(conectarWebSocket, 2000); };
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    // cualquier evento de mesa -> recargamos la lista (en fases siguientes: actualizar solo lo que cambio)
+    if (msg.event === 'mesa_abierta' || msg.event === 'mesa_actualizada') {
+      cargarMesas();
+    }
+  };
+}
+</script>
+</body>
+</html>
