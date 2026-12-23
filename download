@@ -1,5 +1,0 @@
-*.db
-*.db-journal
-__pycache__/
-*.pyc
-!server/models.pyc
