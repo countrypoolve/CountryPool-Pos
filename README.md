@@ -54,3 +54,24 @@ Fase 2: conectar la logica real de cobro (precios de venta, servicio
 10%, propinas, descuentos) reutilizando los modulos ya probados de la
 app de escritorio, y una interfaz completa para agregar/quitar
 productos y cobrar desde el navegador.
+
+## Fase 2 (parcial): billar con cronometro
+
+Ya incluido en `server/main.py`:
+- `GET /api/billar` - estado de las 4 mesas de billar (Disponible / En Juego / PAUSADO / COBRADO), con el monto que llevan acumulado.
+- `POST /api/billar/{mesa}/iniciar` - abre la cuenta si hace falta y arranca el cronometro.
+- `POST /api/billar/{mesa}/pausar` y `/reanudar`.
+- `POST /api/billar/{mesa}/cobrar` - detiene el cronometro y deja el monto final cargado en la cuenta (igual que `models.actualizar_cargo_billar` en la app de escritorio).
+
+Usa la MISMA regla de cobro que la app de escritorio (bloques de 30 min,
+redondeo hacia arriba, minimo 1 bloque al arrancar) y el mismo lugar de
+almacenamiento (`settings.billar_estado_<MESA>`), asi que es compatible
+si en algun momento corren las dos apps en paralelo.
+
+**Pendiente (no incluido todavia):** modo "bloque" (prepago de minutos
+fijos) y minutos cubiertos por una Promo - la app de escritorio los
+soporta, esta version web por ahora solo el modo de tiempo abierto
+(el que se usa a diario). Falta tambien la pantalla web para
+iniciar/pausar/cobrar (por ahora son solo los endpoints; agregar
+precios de venta reales, servicio 10% y pantalla de cobro completa
+sigue en la Fase 2).
