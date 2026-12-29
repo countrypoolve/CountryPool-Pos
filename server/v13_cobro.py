@@ -166,8 +166,21 @@ def monto_billar(conn, order_id) -> float:
 
 
 def base_servicio(conn, order_id, total_usd: float) -> float:
-    """Sobre qué monto se calcula el servicio 10 %: el total de la cuenta (hoy nada se excluye)."""
-    return max(0.0, float(total_usd) - monto_billar(conn, order_id))
+    """Sobre qué monto se calcula el servicio 10 %: el total de la cuenta SIN el IVA (hoy nada más se excluye).
+    🐛 2026-12-29: confirmado con Eric -- el precio del POS ya trae el IVA metido adentro (ver factura_datos.
+    desglosar_iva), y el 10 % de servicio se calculaba hasta ahora sobre ese total CON IVA, cobrando de más (por
+    cada $300 de venta salían $4.14 de más). El reporte manual de siempre ("venta × 10 % ÷ (1 + IVA)", ver la
+    fórmula del lado de propinas) SÍ lo descontaba -- por eso se agrega acá, igual que en el programa de
+    escritorio, para que el cobro en vivo quede igual a esa fórmula."""
+    neto = max(0.0, float(total_usd) - monto_billar(conn, order_id))
+    try:
+        import factura_datos as _vf
+        alicuota = float(_vf.configuracion(conn).get("alicuota") or 0.0)
+    except Exception:
+        alicuota = 0.0
+    if alicuota > 0:
+        neto = neto / (1 + alicuota / 100)
+    return neto
 
 
 def pct_de_cuenta(conn, order_id: int) -> float:
